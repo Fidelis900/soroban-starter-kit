@@ -1,5 +1,7 @@
 //! Criterion benchmarks for the Marketplace contract.
 //!
+//! Measures CPU instruction cost for contract upgrade execution.
+//!
 //! Measures CPU instruction cost for the primary state-changing entry points
 //! (initialize, list, buy, cancel_listing) using the Soroban budget API.
 
@@ -18,6 +20,7 @@ use soroban_sdk::{
 use marketplace::{MarketplaceContract, MarketplaceContractClient};
 
 /// Deploys the Marketplace contract and returns the environment and client.
+/// Benchmarks the `upgrade` entry point.
 fn setup() -> (Env, MarketplaceContractClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
@@ -40,6 +43,14 @@ fn setup_token(env: &Env, admin: &Address) -> (Address, token::Client<'static>) 
 }
 
 fn bench_initialize(c: &mut Criterion) {
+    c.bench_function("marketplace_upgrade", |b| {
+        b.iter(|| {
+            let (env, client, admin) = setup();
+            let new_code = BytesN::from_array(&env, &[0u8; 32]); // Example new code
+            client.upgrade(&new_code);
+            env.budget().cpu_instruction_cost()
+        });
+    });
     let mut group = c.benchmark_group("marketplace_initialize");
 
     group.bench_function("initialize", |b| {
