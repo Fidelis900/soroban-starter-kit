@@ -1,5 +1,7 @@
 //! Criterion benchmarks for the Multisig contract.
 //!
+//! Measures CPU instruction cost for contract upgrade execution.
+//!
 //! Measures CPU instruction cost for the primary state-changing entry points:
 //! `initialize`, `submit_transaction`, `confirm_transaction`,
 //! `execute_transaction`, and `execute_batch` (compared against executing the
@@ -41,7 +43,16 @@ fn setup() -> (Env, MultisigContractClient<'static>, Vec<Address>) {
 }
 
 /// Benchmarks `initialize` on a freshly deployed contract.
+/// Benchmarks the `upgrade` entry point.
 fn bench_initialize(c: &mut Criterion) {
+    c.bench_function("multisig_upgrade", |b| {
+        b.iter(|| {
+            let (env, client, owners) = setup();
+            let new_code = BytesN::from_array(&env, &[0u8; 32]); // Example new code
+            client.upgrade(&new_code);
+            env.budget().cpu_instruction_cost()
+        });
+    });
     let mut group = c.benchmark_group("multisig_initialize");
 
     group.bench_function("initialize", |b| {
