@@ -23,6 +23,9 @@ CU cost.
 
 ---
 
+## Storage Access Latency: Persistent vs. Temporary
+Soroban offers both persistent and temporary storage types. Temporary storage typically incurs lower gas and ledger rent costs as it is not retained long-term or included in historical archives the same way persistent storage is. Benchmarks show that temporary storage read/write operations consume fewer or comparable CPU instructions with significant savings on rent and state footprint.
+
 ## Protocol 22 Fee Schedule
 The following resource fee rates are current for Stellar Protocol 22. Verify
 these values anytime the SDK or protocol version changes.
