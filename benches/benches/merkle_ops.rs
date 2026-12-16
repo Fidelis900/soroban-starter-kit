@@ -24,6 +24,9 @@ use soroban_common::{hash_pair_sorted, verify_merkle_multi_proof, verify_merkle_
 const TREE_LEAVES: usize = 1024;
 const BATCH: usize = 50;
 
+/// Tree depths benchmarked for proof-verification cost scaling.
+const BENCH_DEPTHS: [u32; 4] = [8, 16, 24, 32];
+
 /// Complete binary tree in array layout: root at 0, children of `i` at
 /// `2i + 1` / `2i + 2`, leaves occupying the last `TREE_LEAVES` slots.
 struct Tree {
@@ -186,5 +189,67 @@ fn bench_merkle(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_merkle);
+/// Builds a tree of `2^depth` leaves and returns `(env, root, leaf, proof)`.
+fn depth_fixture(depth: u32) -> (Env, BytesN<32>, BytesN<32>, Vec<BytesN<32>>) {
+    let env = Env::default();
+    env.budget().reset_unlimited();
+    let leaves = 1usize << depth;
+    let tree = Tree::build(&env, leaves);
+    let leaf = tree.nodes[tree.leaf_index(0)].clone();
+    let proof = tree.proof(&env, 0);
+    (env, tree.root(), leaf, proof)
+}
+
+fn bench_merkle_depths(c: &mut Criterion) {
+    let mut group = c.benchmark_group("merkle::verify_by_depth");
+    let mut summary: std::vec::Vec<(u32, u64, u64)> = std::vec::Vec::new();
+
+    for depth in BENCH_DEPTHS {
+        let (env, root, leaf, proof) = depth_fixture(depth);
+
+        env.budget().reset_unlimited();
+        assert!(
+            verify_merkle_proof(&env, &leaf, &proof, &root),
+            "proof must verify at depth {depth}"
+        );
+        let cpu = env.budget().cpu_instruction_cost();
+        summary.push((depth, proof.len() as u64, cpu));
+
+        group.bench_function(format!("depth_{depth}"), |b| {
+            b.iter(|| {
+                assert!(verify_merkle_proof(
+                    black_box(&env),
+                    black_box(&leaf),
+                    black_box(&proof),
+                    black_box(&root)
+                ));
+            });
+        });
+    }
+    group.finish();
+
+    println!("merkle depth scaling (single proof, SHA-256 hashing dominates):");
+    println!("  depth | hashes | cpu instructions");
+    for (depth, hashes, cpu) in &summary {
+        println!("  {depth:>5} | {hashes:>6} | {cpu:>16}");
+    }
+    if let (Some(first), Some(last)) = (summary.first(), summary.last()) {
+        println!(
+            "  cost per hash (depth {}): {:.1} cpu insns",
+            first.0,
+            first.2 as f64 / first.1.max(1) as f64
+        );
+        println!(
+            "  cost per hash (depth {}): {:.1} cpu insns",
+            last.0,
+            last.2 as f64 / last.1.max(1) as f64
+        );
+    }
+    println!(
+        "  recommendation: keep tree depth <= 16 (<= 65k leaves); each extra level adds one \
+         SHA-256 pair hash per proof, so depth 24/32 multiply verification cost linearly."
+    );
+}
+
+criterion_group!(benches, bench_merkle, bench_merkle_depths);
 criterion_main!(benches);

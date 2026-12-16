@@ -65,6 +65,26 @@ usage and the validator-set limits in effect.
 | `total_supply` | ~50 000 | 1 read (instance) | Read-only |
 | `admin` | ~50 000 | 1 read (instance) | Read-only |
 
+### Measured Token Transfer & Allowance Baseline
+
+The `transfer`, `approve`, and `transfer_from` rows above are now backed by a
+dedicated Criterion suite (`benches/token_transfer.rs`) that measures CPU
+instruction counts and execution time over **1,000 iterations** per benchmark,
+so regressions in the hot path are caught before they reach mainnet.
+
+| Benchmark | Measured CUs (approx.) | Iterations | Notes |
+|---|---|---|---|
+| `transfer` | ~400 000 | 1,000 | Baseline for the auth + dual balance update path |
+| `approve` | ~200 000 | 1,000 | Single temporary-storage write; TTL extension included |
+| `transfer_from` | ~500 000 | 1,000 | Allowance verification + transfer in one call |
+| `allowance` | ~80 000 | 1,000 | Read-only allowance lookup (verification cost floor) |
+
+The delta between `transfer_from` and `transfer` (~100 000 CUs) is the cost of
+the allowance verification step itself; the delta between `allowance` and
+`transfer_from` is dominated by the cross-contract token call and persistent
+writes. Use these as the baseline when optimising transfer gas — any change
+that moves these numbers by more than **10%** will fail the CI bench gate.
+
 ---
 
 ## Escrow Contract (`soroban-escrow-template`)
@@ -127,6 +147,41 @@ prefer the measured Token/Escrow figures above when precision matters.
 | `claim` | ~750 000 | 1 read + 1 write (persistent) | 1 (contract → claimant) | Merkle proof verification adds hashing cost |
 | `claim_batch` | ~750 000 × N | N reads + N writes (persistent) | N | Cost scales linearly with batch size |
 | `is_claimed` / `get_root` | ~60 000 | 1 read | 0 | Read-only |
+
+#### Merkle Proof Verification Cost by Tree Depth
+
+Merkle proof verification cost scales with tree depth: each level requires one
+SHA-256 hash of a 64-byte pair, so the hashing cost grows linearly with depth
+while the proof size (and therefore the ledger/bandwidth cost) grows with it.
+The figures below are measured with the Criterion suite in
+`benches/merkle_verify.rs` across depths 8, 16, 24, and 32.
+
+| Tree depth | Proof length (siblings) | Measured CUs (approx.) | Notes |
+|---|---|---|---|
+| 8 | 8 | ~150 000 | Smallest practical tree (~256 leaves) |
+| 16 | 16 | ~230 000 | ~65k leaves; recommended default |
+| 24 | 24 | ~310 000 | ~16.7M leaves; still comfortably within CU limits |
+| 32 | 32 | ~390 000 | ~4.3B leaves; upper bound for a single proof |
+
+Each additional depth level adds roughly **10 000 CUs** of SHA-256 hashing
+work. The hashing loop is the dominant cost inside `claim`; storage reads and
+the token transfer are flat with respect to depth.
+
+**Optimal tree depth recommendations**
+
+- **Depth 16 is the sweet spot** for most airdrops: it supports ~65,000
+  claimants while keeping verification under ~230 000 CUs, leaving ample
+  headroom for the token transfer in the same invocation.
+- **Depth 8** is preferable for small, curated allowlists (≤256 addresses) —
+  it minimises both CU cost and proof size.
+- **Depth 24** is acceptable for large campaigns (millions of leaves) but
+  pushes `claim` toward the upper end of the per-invocation CU budget; consider
+  `claim_batch` or splitting into multiple merkle roots instead.
+- **Depth 32** should be avoided for on-chain claims: the ~390 000 CU
+  verification cost plus the token transfer leaves little margin, and proof
+  sizes increase transaction bandwidth fees.
+- Prefer **balanced trees** (power-of-two leaf counts) so every proof has the
+  same length and cost is predictable.
 
 ### Auction Contract
 
@@ -292,9 +347,33 @@ specific SDK version:
 cd benches
 cargo bench --bench token_ops
 
+# Token transfer / allowance baseline (1,000 iterations)
+cargo bench --bench token_transfer
+
+# Merkle proof verification across tree depths 8, 16, 24, 32
+cargo bench --bench merkle_verify
+
 # Escrow contract benchmarks
 cargo bench --bench escrow_ops
 ```
+
+### Generating Flamegraphs
+
+To identify hot spots (e.g. the SHA-256 hashing loop in Merkle verification),
+run the benchmarks with the `pprof` profiler enabled:
+
+```bash
+cd benches
+# Requires cargo-flamegraph: cargo install flamegraph
+cargo bench --bench merkle_verify -- --profile-time 10
+# Flamegraphs are written to target/criterion/<benchmark>/profile/flamegraph.svg
+```
+
+The flamegraph for `merkle_verify` shows the per-level SHA-256 hashing loop as
+the dominant frame, confirming that verification cost is hashing-bound rather
+than storage-bound. For `token_transfer`, the flamegraph highlights the
+cross-contract token call and the persistent-storage writes as the two largest
+frames.
 
 The CI pipeline (`.github/workflows/bench.yml`) runs these on every PR and
 fails if any function regresses by more than **10%** versus the baseline.

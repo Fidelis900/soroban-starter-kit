@@ -30,6 +30,16 @@ package = "soroban-auction-template"
 path = "../contracts/dao"
 package = "soroban-dao-template"
 
+[dependencies.airdrop]
+path = "../contracts/airdrop"
+package = "soroban-airdrop-template"
+features = ["testutils"]
+
+[dependencies.ballot]
+path = "../contracts/ballot"
+package = "soroban-ballot"
+features = ["testutils"]
+
 [[bin]]
 name = "multisig_state_machine"
 path = "fuzz_targets/multisig_state_machine.rs"
@@ -68,6 +78,20 @@ bench = false
 [[bin]]
 name = "dao_fuzz"
 path = "fuzz_targets/dao_fuzz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "airdrop_merkle_proof"
+path = "fuzz_targets/airdrop_merkle_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ballot_isqrt_precision"
+path = "fuzz_targets/ballot_isqrt_precision.rs"
 test = false
 doc = false
 bench = false

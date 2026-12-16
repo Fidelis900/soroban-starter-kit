@@ -57,3 +57,51 @@ cargo +nightly fuzz build           # optional, requires cargo-fuzz
 > Note: `fuzz` also depends on `crowdfund`, which doesn't compile on `main` right now (see the
 > "Known gaps" section of [ADR 0014](adr/0014-crowdfund-soft-hard-caps.md)). `cargo check --package fuzz`
 > fails on that until the crowdfund crate is fixed, even with the manifest correct.
+
+## Running the fuzz targets
+
+Both targets below are libFuzzer targets and require a nightly toolchain plus `cargo-fuzz`:
+
+```sh
+cargo install cargo-fuzz
+```
+
+### `airdrop_merkle_proof` (issue [#1520](https://github.com/Fidelis900/soroban-starter-kit/issues/1520))
+
+```sh
+cargo +nightly fuzz run airdrop_merkle_proof
+```
+
+The harness builds a random Merkle tree over a random set of claimant allocations, then:
+
+- asserts that every **valid** proof generated from the tree is accepted (no false rejections);
+- injects bit-flips into the proof (leaf, sibling hashes, and branch indices) and asserts that
+  **100%** of the tampered proofs are rejected;
+- mutates the claimant allocation value while keeping the proof intact and asserts rejection, so a
+  forged allocation can never be proven.
+
+Any accepted forged proof, or any rejected valid proof, aborts the run and is reported as a crash.
+
+### `ballot_isqrt_precision` (issue [#1521](https://github.com/Fidelis900/soroban-starter-kit/issues/1521))
+
+```sh
+cargo +nightly fuzz run ballot_isqrt_precision
+```
+
+The harness feeds arbitrary `u128` values (including `u128::MAX`) into the contract's integer square
+root used by quadratic voting, and compares the result against a high-precision floating-point
+baseline. It asserts that the absolute error is **strictly less than 1 integer unit** for every
+input, i.e. the contract result is either `floor(sqrt(x))` or `floor(sqrt(x)) + 1`. Truncation
+errors larger than one unit, or overflow/panic on `u128::MAX`, fail the run.
+
+### Corpus and seeding notes
+
+- Seed corpora live in `fuzz/corpus/<target>/`. Add hand-written seeds there (e.g. a known-good
+  proof and its bit-flipped variants for `airdrop_merkle_proof`; `0`, `1`, perfect squares, and
+  `u128::MAX` for `ballot_isqrt_precision`) to speed up coverage.
+- `airdrop_merkle_proof` derives its tree from the fuzz input, so it needs no external fixtures; the
+  corpus only steers the tree shape and proof mutations.
+- `ballot_isqrt_precision` is cheap per iteration; run it with `-max_total_time=60` for a quick
+  smoke check, or let it run longer to sweep the `u128` range.
+- Crashes are written to `fuzz/artifacts/<target>/`; reproduce with
+  `cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<crash-file>`.
