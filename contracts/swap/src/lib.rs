@@ -92,9 +92,7 @@ fn update_cumulative_prices(env: &Env, reserve_0: i128, reserve_1: i128) -> (i12
 }
 
 fn bump_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 fn bump_swap(env: &Env, id: u32) {

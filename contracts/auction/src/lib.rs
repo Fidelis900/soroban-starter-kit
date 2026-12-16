@@ -45,11 +45,16 @@
 //!     │ ledger > deadline
 //!     ▼
 //!   end ────────────────────────────────────────────────▶ Settled
+//!
+//!   Settled | Cancelled ── cancel ──────────────────────▶ Err(AlreadyEnded)
 //! ```
 //!
-//! A cancelled auction rejects further `bid` (`AuctionEnded`) and `end`
-//! (`AlreadyEnded`) calls; outbid and compensated bidders always recover their
-//! funds with `withdraw`.
+//! `Settled` and `Cancelled` are terminal. A cancelled auction rejects further
+//! `bid` (`AuctionEnded`) and `end` (`AlreadyEnded`) calls; outbid and
+//! compensated bidders always recover their funds with `withdraw`. A
+//! cancellation whose compensation the seller cannot fund reverts entirely,
+//! so the top bidder is never credited unbacked funds. `get_cancellation_policy`
+//! exposes the configured window and fee and whether the window is still open.
 //!
 //! # Reserve price (issues #783, #1482)
 //! An optional `reserve_price` can be set at `start`. When set, `end()` will
@@ -98,7 +103,7 @@ mod storage;
 
 pub use errors::AuctionError;
 pub use events::AuctionCancelledWithCompensation;
-pub use storage::{AuctionInfo, DataKey, DutchConfig};
+pub use storage::{AuctionInfo, CancellationPolicy, DataKey, DutchConfig};
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
 
@@ -128,16 +133,14 @@ fn min_percentage_bid(highest_bid: i128) -> Result<i128, AuctionError> {
         .checked_mul(MIN_BID_INCREMENT_BPS)
         .and_then(|v| v.checked_add(BPS_ROUND_UP))
         .and_then(|v| v.checked_div(BPS_DENOMINATOR))
-        .ok_or(AuctionError::ArithmeticOverflow)?;
+        .ok_or(AuctionError::Overflow)?;
     highest_bid
         .checked_add(increment)
-        .ok_or(AuctionError::ArithmeticOverflow)
+        .ok_or(AuctionError::Overflow)
 }
 
 fn bump_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 fn get_instance<T: soroban_sdk::TryFromVal<soroban_sdk::Env, soroban_sdk::Val>>(
@@ -178,6 +181,22 @@ fn set_pending(env: &Env, bidder: &Address, amount: i128) {
             LEDGER_BUMP_AMOUNT,
         );
     }
+}
+
+/// `true` while a seller may still cancel an auction that has bids: the grace
+/// window is enabled and `current_ledger <= start_ledger + grace_ledgers`.
+fn within_cancellation_grace(env: &Env) -> bool {
+    let grace: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::CancellationGraceLedgers)
+        .unwrap_or(0);
+    let start_ledger: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::StartLedger)
+        .unwrap_or(0);
+    grace > 0 && env.ledger().sequence() <= start_ledger.saturating_add(grace)
 }
 
 /// Reject a half-specified NFT escrow before any state is written.
@@ -279,7 +298,9 @@ fn place_bid(
     if dutch_config(env).is_some() {
         return Err(AuctionError::WrongMode);
     }
-    if get_flag(env, &DataKey::Cancelled) {
+    // A buy-it-now settlement happens before the deadline, so `Settled` must
+    // be checked explicitly as well as the deadline.
+    if get_flag(env, &DataKey::Cancelled) || get_flag(env, &DataKey::Settled) {
         return Err(AuctionError::AuctionEnded);
     }
 
@@ -292,17 +313,22 @@ fn place_bid(
     let min_increment: i128 = get_instance(env, &DataKey::MinIncrement)?;
     let start_price: i128 = get_instance(env, &DataKey::StartPrice)?;
 
-    // First bid must be >= start_price; subsequent bids must be >= highest_bid + min_increment
-    let min_required = if highest_bid < start_price {
-        start_price
+    // First bid must be >= start_price; subsequent bids must clear both the
+    // absolute min_increment and the percentage increment over highest_bid.
+    if highest_bid < start_price {
+        if amount < start_price {
+            return Err(AuctionError::BidTooLow);
+        }
     } else {
-        highest_bid
+        let min_absolute = highest_bid
             .checked_add(min_increment)
-            .ok_or(AuctionError::Overflow)?
-    };
-
-    if amount < min_required {
-        return Err(AuctionError::BidTooLow);
+            .ok_or(AuctionError::Overflow)?;
+        if amount < min_absolute {
+            return Err(AuctionError::BidTooLow);
+        }
+        if amount < min_percentage_bid(highest_bid)? {
+            return Err(AuctionError::BidIncrementTooLow);
+        }
     }
 
     bidder.require_auth();
@@ -377,32 +403,36 @@ fn place_bid(
         }
     }
 
-    // Anti-sniping: extend deadline if bid arrives within the extension window.
-    let extension_window: u32 = env
+    // Anti-sniping (issue #784): a bid within `window` ledgers of the deadline
+    // pushes it back by `extension`, never past `MaxDeadline`. A zero
+    // `extension_window` selects the default 10-ledger window / 20-ledger
+    // extension; a non-zero value sets both.
+    let custom_window: u32 = env
         .storage()
         .instance()
         .get(&DataKey::ExtensionWindow)
         .unwrap_or(0u32);
-    if extension_window > 0 {
-        let current_ledger = env.ledger().sequence();
-        if deadline.saturating_sub(current_ledger) <= extension_window {
-            let max_deadline: u32 = env
-                .storage()
-                .instance()
-                .get(&DataKey::MaxDeadline)
-                .unwrap_or(u32::MAX);
-            let extended = deadline.saturating_add(extension_window);
-            let new_deadline = extended.min(max_deadline);
-            if new_deadline > deadline {
-                let old_deadline = deadline;
-                deadline = new_deadline;
-                env.storage().instance().set(&DataKey::Deadline, &deadline);
-                events::deadline_extended(env, deadline);
-                events::auction_extended(env, old_deadline, deadline);
-            }
-            if extended > max_deadline {
-                events::max_deadline_reached(env, max_deadline);
-            }
+    let (window, extension) = if custom_window > 0 {
+        (custom_window, custom_window)
+    } else {
+        (ANTI_SNIPE_WINDOW_LEDGERS, ANTI_SNIPE_EXTENSION_LEDGERS)
+    };
+    // The deadline check above guarantees current_ledger <= deadline.
+    if deadline.saturating_sub(env.ledger().sequence()) <= window {
+        let max_deadline: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxDeadline)
+            .unwrap_or(u32::MAX);
+        let extended = deadline.saturating_add(extension);
+        let new_deadline = extended.min(max_deadline);
+        if new_deadline > deadline {
+            deadline = new_deadline;
+            env.storage().instance().set(&DataKey::Deadline, &deadline);
+            events::auction_extended(env, &env.current_contract_address(), deadline);
+        }
+        if extended > max_deadline {
+            events::max_deadline_reached(env, max_deadline);
         }
     }
 
@@ -581,27 +611,6 @@ mod contract {
             Ok(())
         }
 
-        /// Place a bid. The opening bid must be at least `start_price`; later bids must
-        /// be at least `highest_bid + min_increment` and at least
-        /// [`MIN_BID_INCREMENT_BPS`] above `highest_bid`.
-        /// The previous highest bidder's funds are queued as a pending refund.
-        ///
-        /// If the bid arrives within the anti-sniping window of the deadline, the
-        /// deadline is extended and `AuctionExtended` is emitted (see the crate docs).
-        ///
-        /// # Errors
-        ///
-        /// - [`AuctionError::NotInitialized`] if not started.
-        /// - [`AuctionError::AuctionEnded`] if the deadline has passed or auction is cancelled.
-        /// - [`AuctionError::BidTooLow`] if `amount` < start price (opening bid) or
-        ///   current highest bid + min_increment.
-        /// - [`AuctionError::BidIncrementTooLow`] if `amount` is less than
-        ///   [`MIN_BID_INCREMENT_BPS`] above the current highest bid.
-        /// - [`AuctionError::ArithmeticOverflow`] on overflow computing thresholds or the
-        ///   extended deadline.
-        pub fn bid(env: Env, bidder: Address, amount: i128) -> Result<(), AuctionError> {
-            if amount <= 0 {
-                return Err(AuctionError::InvalidAmount);
         /// Start a Dutch (descending price) auction (issue #1071).
         ///
         /// The price falls linearly from `start_price` at `start_ledger` to
@@ -647,25 +656,6 @@ mod contract {
 
             seller.require_auth();
 
-            // First bid must be >= start_price; subsequent bids must clear both the
-            // absolute min_increment and the percentage increment over highest_bid.
-            if highest_bid < start_price {
-                if amount < start_price {
-                    return Err(AuctionError::BidTooLow);
-                }
-            } else {
-                let min_absolute = highest_bid
-                    .checked_add(min_increment)
-                    .ok_or(AuctionError::ArithmeticOverflow)?;
-                if amount < min_absolute {
-                    return Err(AuctionError::BidTooLow);
-                }
-                if amount < min_percentage_bid(highest_bid)? {
-                    return Err(AuctionError::BidIncrementTooLow);
-                }
-            }
-
-            bidder.require_auth();
             let cfg = DutchConfig {
                 start_price,
                 floor_price,
@@ -703,26 +693,6 @@ mod contract {
             Ok(())
         }
 
-            // Queue previous highest bidder's refund
-            let prev_bidder: Option<Address> =
-                env.storage().instance().get(&DataKey::HighestBidder);
-            if let Some(prev) = prev_bidder {
-                let pending: i128 = env
-                    .storage()
-                    .persistent()
-                    .get(&DataKey::Pending(prev.clone()))
-                    .unwrap_or(0);
-                let new_pending = pending
-                    .checked_add(highest_bid)
-                    .ok_or(AuctionError::ArithmeticOverflow)?;
-                env.storage()
-                    .persistent()
-                    .set(&DataKey::Pending(prev.clone()), &new_pending);
-                env.storage().persistent().extend_ttl(
-                    &DataKey::Pending(prev),
-                    LEDGER_LIFETIME_THRESHOLD,
-                    LEDGER_BUMP_AMOUNT,
-                );
         /// Return the current Dutch auction price (issue #1071).
         ///
         /// `start_price - (start_price - floor_price) * (now - start_ledger) / duration_ledgers`,
@@ -778,25 +748,6 @@ mod contract {
             env.storage().instance().set(&DataKey::HighestBid, &price);
             bump_instance(&env);
 
-            // Anti-sniping: extend deadline if bid arrives within the extension window.
-            let custom_window: u32 = env
-                .storage()
-                .instance()
-                .get(&DataKey::ExtensionWindow)
-                .unwrap_or(0u32);
-            let (window, extension) = if custom_window > 0 {
-                (custom_window, custom_window)
-            } else {
-                (ANTI_SNIPE_WINDOW_LEDGERS, ANTI_SNIPE_EXTENSION_LEDGERS)
-            };
-            // The deadline check above guarantees current_ledger <= deadline.
-            let remaining = deadline.saturating_sub(env.ledger().sequence());
-            if remaining <= window {
-                deadline = deadline
-                    .checked_add(extension)
-                    .ok_or(AuctionError::ArithmeticOverflow)?;
-                env.storage().instance().set(&DataKey::Deadline, &deadline);
-                events::auction_extended(&env, &env.current_contract_address(), deadline);
             if price > 0 {
                 let token: Address = get_instance(&env, &DataKey::Token)?;
                 token::Client::new(&env, &token).transfer(&buyer, &seller, &price);
@@ -807,22 +758,29 @@ mod contract {
             Ok(price)
         }
 
-        /// Place a bid. The bid must be at least `highest_bid + min_increment`.
+        /// Place a bid. The opening bid must be at least `start_price`; later bids
+        /// must be at least `highest_bid + min_increment` **and** at least
+        /// [`MIN_BID_INCREMENT_BPS`] above `highest_bid`.
         ///
         /// The previous highest bidder is refunded in the same transaction
         /// (issue #1483). If that refund transfer fails, it is credited to their
         /// pending balance (claimable via `withdraw`) and the bid still succeeds.
         ///
-        /// If the bid arrives within `extension_window` ledgers of the deadline,
-        /// the deadline is extended by `extension_window` ledgers (anti-sniping).
+        /// If the bid arrives within the anti-sniping window of the deadline, the
+        /// deadline is extended (capped at `max_deadline`) and `AuctionExtended`
+        /// is emitted (see the crate docs).
         ///
         /// # Errors
         ///
         /// - [`AuctionError::NotInitialized`] if not started.
         /// - [`AuctionError::WrongMode`] if this is a Dutch auction.
-        /// - [`AuctionError::AuctionEnded`] if the deadline has passed or auction is cancelled.
-        /// - [`AuctionError::BidTooLow`] if `amount` < current highest bid + min_increment.
-        /// - [`AuctionError::Overflow`] if the minimum required bid or the queued refund
+        /// - [`AuctionError::AuctionEnded`] if the deadline has passed or the auction
+        ///   is settled or cancelled.
+        /// - [`AuctionError::BidTooLow`] if `amount` < start price (opening bid) or
+        ///   current highest bid + min_increment.
+        /// - [`AuctionError::BidIncrementTooLow`] if `amount` is less than
+        ///   [`MIN_BID_INCREMENT_BPS`] above the current highest bid.
+        /// - [`AuctionError::Overflow`] if a threshold or the queued refund
         ///   overflows `i128`.
         pub fn bid(env: Env, bidder: Address, amount: i128) -> Result<(), AuctionError> {
             place_bid(&env, &bidder, amount, false)
@@ -849,13 +807,18 @@ mod contract {
 
         /// Cancel the auction. Only callable by the seller.
         ///
-        /// - Before any bid: always allowed; nothing is transferred (emits `cancelled`).
-        /// - After a bid: only allowed while the grace window is enabled and
-        ///   `current_ledger <= start_ledger + cancellation_grace_ledgers`. The seller
-        ///   transfers `cancellation_fee` into the contract, and the top bidder's pending
-        ///   refund is credited with `highest_bid + cancellation_fee`, claimable via
-        ///   `withdraw`. Emits `cancelled_with_compensation` carrying
-        ///   [`AuctionCancelledWithCompensation`].
+        /// Cancellation state machine (issue #1072, see the crate docs):
+        ///
+        /// - `Active` (no bids) → `Cancelled`: always allowed; nothing is
+        ///   transferred (emits `cancelled`).
+        /// - `Active+Bids` → `Cancelled`: only allowed while the grace window is
+        ///   enabled and `current_ledger <= start_ledger + cancellation_grace_ledgers`.
+        ///   The seller transfers `cancellation_fee` into the contract and the top
+        ///   bidder's pending refund is credited with `highest_bid + cancellation_fee`,
+        ///   claimable via `withdraw`. Emits `cancelled_with_compensation` carrying
+        ///   [`AuctionCancelledWithCompensation`], then `cancelled`.
+        /// - `Active+Bids` outside the grace window → [`AuctionError::BidAlreadyPlaced`].
+        /// - `Settled` / `Cancelled` are terminal → [`AuctionError::AlreadyEnded`].
         ///
         /// Any escrowed NFT is returned to the seller.
         ///
@@ -866,7 +829,7 @@ mod contract {
         /// - [`AuctionError::AlreadyEnded`] if the auction is already settled or cancelled.
         /// - [`AuctionError::BidAlreadyPlaced`] if a bid exists and the grace window is
         ///   disabled or has elapsed.
-        /// - [`AuctionError::InvalidAmount`] if crediting the refund would overflow.
+        /// - [`AuctionError::Overflow`] if crediting the refund would overflow.
         pub fn cancel(env: Env, seller: Address) -> Result<(), AuctionError> {
             let stored_seller: Address = get_instance(&env, &DataKey::Seller)?;
             if seller != stored_seller {
@@ -882,26 +845,17 @@ mod contract {
                 env.storage().instance().get(&DataKey::HighestBidder);
 
             let Some(top_bidder) = highest_bidder else {
-                // No bids yet: plain cancellation, nothing to refund.
+                // Active (no bids) -> Cancelled: nothing to refund.
                 seller.require_auth();
                 env.storage().instance().set(&DataKey::Cancelled, &true);
                 bump_instance(&env);
+                release_nft(&env, &seller);
                 events::cancelled(&env, &seller);
                 return Ok(());
             };
 
-            // A bid exists: only allowed inside the cancellation grace window.
-            let grace: u32 = env
-                .storage()
-                .instance()
-                .get(&DataKey::CancellationGraceLedgers)
-                .unwrap_or(0);
-            let start_ledger: u32 = env
-                .storage()
-                .instance()
-                .get(&DataKey::StartLedger)
-                .unwrap_or(0);
-            if grace == 0 || env.ledger().sequence() > start_ledger.saturating_add(grace) {
+            // Active+Bids -> Cancelled: only inside the cancellation grace window.
+            if !within_cancellation_grace(&env) {
                 return Err(AuctionError::BidAlreadyPlaced);
             }
 
@@ -913,18 +867,23 @@ mod contract {
                 .instance()
                 .get(&DataKey::CancellationFee)
                 .unwrap_or(0);
-
-            let pending: i128 = env
-                .storage()
-                .persistent()
-                .get(&DataKey::Pending(top_bidder.clone()))
-                .unwrap_or(0);
-            let new_pending = highest_bid
+            let total_payout = highest_bid
                 .checked_add(fee)
-                .and_then(|credit| pending.checked_add(credit))
-                .ok_or(AuctionError::InvalidAmount)?;
+                .ok_or(AuctionError::Overflow)?;
+            let new_pending = pending_of(&env, &top_bidder)
+                .checked_add(total_payout)
+                .ok_or(AuctionError::Overflow)?;
 
-            // The seller funds the compensation before it becomes withdrawable.
+            // Effects before interactions: the escrowed bid becomes a pending
+            // refund, the top bidder loses the lead (ruling out any later
+            // settlement to the seller), and the auction is terminally cancelled.
+            set_pending(&env, &top_bidder, new_pending);
+            env.storage().instance().remove(&DataKey::HighestBidder);
+            env.storage().instance().set(&DataKey::Cancelled, &true);
+            bump_instance(&env);
+
+            // The seller funds the compensation; if this transfer fails the whole
+            // cancellation reverts, so the credit above is never unbacked.
             if fee > 0 {
                 let token: Address = get_instance(&env, &DataKey::Token)?;
                 token::Client::new(&env, &token).transfer(
@@ -934,25 +893,49 @@ mod contract {
                 );
             }
 
-            env.storage()
-                .persistent()
-                .set(&DataKey::Pending(top_bidder.clone()), &new_pending);
-            env.storage().persistent().extend_ttl(
-                &DataKey::Pending(top_bidder.clone()),
-                LEDGER_LIFETIME_THRESHOLD,
-                LEDGER_BUMP_AMOUNT,
-            );
-
-            // The escrowed bid is now a pending refund, so the top bidder no longer
-            // holds the lead; clearing it rules out any later settlement to the seller.
-            env.storage().instance().remove(&DataKey::HighestBidder);
-            env.storage().instance().set(&DataKey::Cancelled, &true);
-
-            bump_instance(&env);
-            events::cancelled_with_compensation(&env, &seller, &top_bidder, fee);
             release_nft(&env, &seller);
+            events::cancelled_with_compensation(
+                &env,
+                &env.current_contract_address(),
+                &seller,
+                &top_bidder,
+                highest_bid,
+                fee,
+            );
             events::cancelled(&env, &seller);
             Ok(())
+        }
+
+        /// Return the seller-cancellation policy configured at `start`
+        /// (issue #1072), including whether a grace-window cancellation is still
+        /// possible at the current ledger.
+        ///
+        /// # Errors
+        ///
+        /// - [`AuctionError::NotInitialized`] if not started.
+        pub fn get_cancellation_policy(env: Env) -> Result<CancellationPolicy, AuctionError> {
+            get_instance::<Address>(&env, &DataKey::Seller)?; // ensure initialized
+            let grace_ledgers: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::CancellationGraceLedgers)
+                .unwrap_or(0);
+            let start_ledger: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::StartLedger)
+                .unwrap_or(0);
+            let compensation_fee: i128 = env
+                .storage()
+                .instance()
+                .get(&DataKey::CancellationFee)
+                .unwrap_or(0);
+            Ok(CancellationPolicy {
+                grace_ledgers,
+                compensation_fee,
+                grace_end_ledger: start_ledger.saturating_add(grace_ledgers),
+                grace_window_open: within_cancellation_grace(&env),
+            })
         }
 
         /// Settle an English auction after the deadline.
@@ -1100,6 +1083,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Pending(bidder.clone()));
+            bump_instance(&env);
 
             let token: Address = get_instance(&env, &DataKey::Token)?;
             token::Client::new(&env, &token).transfer(
@@ -1128,6 +1112,7 @@ mod contract {
             }
 
             env.storage().persistent().remove(&key);
+            bump_instance(&env);
 
             let token: Address = get_instance(&env, &DataKey::Token)?;
             token::Client::new(&env, &token).transfer(
@@ -1278,3 +1263,6 @@ mod reserve_refund_tests;
 
 #[cfg(test)]
 mod prop_test;
+
+#[cfg(test)]
+mod cancel_compensation_tests;

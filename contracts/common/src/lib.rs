@@ -20,6 +20,10 @@
 //!   silently truncating.
 //! - [`time`] — ledger/seconds conversion helpers with ceiling rounding.
 //! - [`ownable`] — two-step ownership transfer with standard events.
+//! - [`temp_storage`] — `env.storage().temporary()` helpers for ephemeral
+//!   nonces, locks and session keys, with the rent-savings rationale.
+//! - [`ttl`] — [`extend_instance_ttl`], the instance-storage TTL bump called
+//!   from every state-mutating entry point.
 
 #[cfg(test)]
 extern crate std;
@@ -35,7 +39,9 @@ pub mod pausable;
 /// Checked numeric conversions.
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod safe_cast;
+pub mod temp_storage;
 pub mod time;
+pub mod ttl;
 
 pub use math::{
     FixedPoint128, FixedPointError, fixed_sqrt, fixed_sqrt_scaled, from_scale, mul_div, mul_div_nearest, mul_div_up,
@@ -47,7 +53,14 @@ pub use ownable::{
 };
 pub use pausable::{PausableError, is_paused, require_not_paused, set_paused};
 pub use safe_cast::{CastError, to_i128, to_u32, to_u64};
+pub use temp_storage::{
+    TEMP_DEFAULT_TTL, TEMP_LOCK_TTL, TEMP_SESSION_TTL, consume_nonce, extend_temp_ttl, get_temp,
+    has_temp, release_lock, remove_temp, set_temp, try_acquire_lock,
+};
 pub use time::{LEDGER_SECONDS, ledgers_to_seconds, seconds_to_ledgers};
+pub use ttl::{
+    INSTANCE_TTL_EXTEND_TO, INSTANCE_TTL_THRESHOLD, bump_instance_default, extend_instance_ttl,
+};
 
 /// Minimum number of ledgers the deadline must be ahead of the current ledger
 /// when initializing an escrow. Enforced by the contract; tests must respect
@@ -183,7 +196,7 @@ where
 /// extend_ttl_instance(&env, 120_960, 518_400);
 /// ```
 pub fn extend_ttl_instance(env: &Env, threshold: u32, extend_to: u32) {
-    env.storage().instance().extend_ttl(threshold, extend_to);
+    extend_instance_ttl(env, threshold, extend_to);
 }
 
 /// Extends the TTL of a persistent storage entry if the current TTL is below
@@ -697,7 +710,7 @@ mod tests {
 /// bump_instance(&env);
 /// ```
 pub fn bump_instance(env: &Env) {
-    extend_ttl_instance(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 // ─── Generic get_required helper ────────────────────────────────────────────

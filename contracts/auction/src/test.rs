@@ -873,9 +873,12 @@ fn test_grace_cancel_emits_compensation_event() {
     assert_eq!(
         payload,
         AuctionCancelledWithCompensation {
+            auction_id: client.address.clone(),
             seller: seller.clone(),
             top_bidder: b1.clone(),
+            refund_amount: 1_000,
             compensation_amount: CANCEL_FEE,
+            total_payout: 1_000 + CANCEL_FEE,
         }
     );
 }
