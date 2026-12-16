@@ -20,14 +20,28 @@
 //!   silently truncating.
 //! - [`time`] — ledger/seconds conversion helpers with ceiling rounding.
 //! - [`ownable`] — two-step ownership transfer with standard events.
+//! - [`reentrancy`] — [`non_reentrant!`] macro and [`NonReentrantLock`] RAII
+//!   guard that releases on success, error and panic paths.
+//! - [`access_control`] — role-based access control (`Admin`, `Minter`,
+//!   `Pauser`, `Auditor`, …) with governance-safe role renunciation.
+//! - [`compact_key`] — single-byte-discriminant storage keys with
+//!   backwards-compatible migration from legacy enum keys.
+//! - [`archival`] — archived persistent entry inspection and restoration
+//!   helpers.
 
 #[cfg(test)]
 extern crate std;
 
 use soroban_sdk::{Address, Bytes, BytesN, Env, contracttype, crypto::Hash};
 
+#[allow(missing_docs)] // `#[contracterror]` / `#[contracttype]` generate undocumented items
+pub mod access_control;
+pub mod archival;
+pub mod compact_key;
 pub mod math;
 pub mod merkle;
+#[allow(missing_docs)] // `#[contracterror]` generates undocumented items
+pub mod reentrancy;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod ownable;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
@@ -48,6 +62,14 @@ pub use ownable::{
 pub use pausable::{PausableError, is_paused, require_not_paused, set_paused};
 pub use safe_cast::{CastError, to_i128, to_u32, to_u64};
 pub use time::{LEDGER_SECONDS, ledgers_to_seconds, seconds_to_ledgers};
+pub use access_control::{
+    AccessControlError, Role, get_role_admin, grant_role, has_role, init_access_control,
+    renounce_admin_permanently, renounce_role, require_role, revoke_role, role_member_count,
+    set_role_admin,
+};
+pub use archival::{EntryStatus, entry_status, restore_persistent, restore_persistent_batch, ttl_remaining};
+pub use compact_key::{account_key, compact_tag, get_compat, get_or_migrate, indexed_key, migrate_key, split_tag};
+pub use reentrancy::{NonReentrantLock, ReentrancyError, non_reentrant};
 
 /// Minimum number of ledgers the deadline must be ahead of the current ledger
 /// when initializing an escrow. Enforced by the contract; tests must respect

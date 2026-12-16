@@ -370,6 +370,74 @@ async fn restore_archived(contract_id: &str, keys: &[LedgerKey]) -> Result<()> {
 - Alert when the instance TTL drops below `2 × INSTANCE_TTL_THRESHOLD`.
 - Test restoration in a staging network before relying on it in production.
 
+### 5.6 Archived persistent key recovery with `soroban_common::archival` (issue #1508)
+
+Contract code cannot un-archive an entry by itself. The *transaction* has to
+carry the archived key in its restoration footprint. `soroban_common::archival`
+standardizes the two halves of the procedure.
+
+**Step 1: detect.** For each persistent key, fetch the entry with RPC
+`getLedgerEntries` and classify it with the same rule the contracts use:
+
+```rust
+use soroban_common::archival::{entry_status, EntryStatus};
+
+match entry_status(latest_ledger, live_until_ledger_seq, WARN_THRESHOLD) {
+    EntryStatus::Live { .. } => {}                          // nothing to do
+    EntryStatus::ExpiringSoon { .. } => extend(key),        // `stellar contract extend`
+    EntryStatus::Archived { .. } => restore(key),           // step 2
+}
+```
+
+**Step 2: restore through the footprint.** Use either of these.
+
+- *Explicit restore*: submit a `RestoreFootprintOp` whose read-write
+  footprint lists the archived `LedgerKey::ContractData` keys
+  (`stellar contract restore --id <CONTRACT> --key-xdr <KEY> --durability persistent`).
+- *Automatic restore (protocol 23+)*: call a contract entry point that
+  touches the key. `simulateTransaction` reports the archived keys, and the
+  assembled transaction restores them before execution.
+
+**Step 3: re-arm the TTL.** A restored entry only gets the *minimum*
+persistent TTL and will lapse again almost immediately. Expose a keeper entry
+point that extends restored keys to a safe horizon in the same transaction as
+the automatic restore:
+
+```rust
+use soroban_common::archival::restore_persistent_batch;
+
+pub fn restore_keys(env: Env, keeper: Address, keys: Vec<DataKey>) -> u32 {
+    keeper.require_auth();
+    restore_persistent_batch(&env, &keys, LEDGER_BUMP_AMOUNT) // returns #keys extended
+}
+```
+
+`restore_persistent` / `restore_persistent_batch` skip keys that do not exist
+instead of trapping, so a stale key list cannot fail the whole batch.
+
+**Step 4: verify.** Re-run step 1. Every key should now report `Live` with a
+TTL close to `LEDGER_BUMP_AMOUNT`. Then exercise one read and one write path
+(the archival unit tests simulate exactly this: lapse, restore, read the
+original value, write a new one).
+
+### 5.7 Compact storage keys reduce rent (issue #1514)
+
+Every ledger entry stores its full key, so key size is paid for in rent on
+every entry. `soroban_common::compact_key` replaces the `Symbol`-named enum
+variant with a namespaced one-byte tag packed into a `u32`:
+
+| Key | Legacy encoding | Compact encoding | Saved per entry |
+|-----|-----------------|------------------|-----------------|
+| `TotalSupply` (unit) | 32 B | 8 B | 24 B (75 %) |
+| `Balance(addr)` | symbol 16 B + addr | tag 8 B + addr | 8 B |
+| `Allowance(addr)` | symbol 20 B + addr | tag 8 B + addr | 12 B |
+
+The sizes are asserted with `to_xdr` in the module's unit tests. Existing
+deployments stay readable: `get_compat` falls back to the legacy key, and
+`migrate_key` / `get_or_migrate` move entries to the compact key the first
+time they are written or read. Tags are part of the storage ABI. Never
+renumber them.
+
 ---
 
 ## 6. Operational Checklists
