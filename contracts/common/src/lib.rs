@@ -8,24 +8,38 @@
 //! across the contract crates, and the audited fixed-point arithmetic helpers
 //! ([`math`]) used for checked multiplication, division, and scale conversion.
 //!
-//! The [`math`] module exposes [`FixedPoint`] / [`FixedPoint128`] along with
-//! the free functions [`mul_div`], [`mul_div_up`], [`mul_div_nearest`],
-//! [`to_scale`], and [`from_scale`], all of which perform overflow-checked
-//! arithmetic and return [`FixedPointError`] on failure.
+//! The [`math`] module exposes [`FixedPoint128`] along with the free functions
+//! [`mul_div`], [`mul_div_up`], [`mul_div_nearest`], [`to_scale`], and
+//! [`from_scale`], all of which perform overflow-checked arithmetic and return
+//! [`FixedPointError`] on failure.
 //!
 //! Additional standardized helpers:
 //!
+//! - [`errors`] — standardized error taxonomy partitioned into numeric ranges
+//!   (`100–199` Auth, `200–299` Balance, `300–399` Math, `400–499` Validation,
+//!   `500–599` Upgrade, `600–699` Event) and exported as [`CommonError`].
+//! - [`events`] — structured event-emitting helpers enforcing the 3-topic
+//!   schema `(CONTRACT_ID, EVENT_TYPE, ENTITY_ID)`.  Use [`emit_event!`] for
+//!   ergonomic emission at call sites.
 //! - [`pausable`] — unified pause flag storage, events, and guard enforcement.
-//! - [`safe_cast`] — checked integer casts that return [`CastError`] instead of
-//!   silently truncating.
+//! - [`safe_cast`] — checked integer casts returning [`CastError`] instead of
+//!   silently truncating.  Also provides the [`SafeCast`] trait for
+//!   `.safe_into_u64()`, `.safe_into_u128()`, etc.
 //! - [`time`] — ledger/seconds conversion helpers with ceiling rounding.
 //! - [`ownable`] — two-step ownership transfer with standard events.
+//! - [`upgrade`] — WASM hash validation guards for contract upgrades.
 
 #[cfg(test)]
 extern crate std;
 
 use soroban_sdk::{Address, Bytes, BytesN, Env, contracttype, crypto::Hash};
 
+/// Standardized error taxonomy for all workspace contracts.
+#[allow(missing_docs)] // `#[contracterror]` generates undocumented items
+pub mod errors;
+/// Structured event-emitting helpers (3-topic schema: contract_id, event_type, entity_id).
+#[allow(missing_docs)] // macro-generated items in this module lack doc comments
+pub mod events;
 pub mod math;
 pub mod merkle;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
@@ -36,6 +50,9 @@ pub mod pausable;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod safe_cast;
 pub mod time;
+/// Contract upgrade validation helpers.
+#[allow(missing_docs)] // `#[contracttype]` generates undocumented items
+pub mod upgrade;
 
 pub use math::{
     FixedPoint128, FixedPointError, fixed_sqrt, fixed_sqrt_scaled, from_scale, mul_div, mul_div_nearest, mul_div_up,
@@ -46,7 +63,10 @@ pub use ownable::{
     OwnableError, accept_ownership, get_owner, init_owner, transfer_ownership,
 };
 pub use pausable::{PausableError, is_paused, require_not_paused, set_paused};
-pub use safe_cast::{CastError, to_i128, to_u32, to_u64};
+pub use errors::CommonError;
+pub use events::{emit_burn, emit_initialized, emit_mint, emit_paused, emit_transfer, emit_unpaused, emit_upgraded};
+pub use safe_cast::{CastError, SafeCast, to_i128, to_u32, to_u64, to_u128, u128_to_i128, u128_to_u64, u64_to_i128, u64_to_u128};
+pub use upgrade::{commit_wasm_hash, get_current_wasm_hash, get_interface_hash, set_interface_hash, validate_wasm_hash};
 pub use time::{LEDGER_SECONDS, ledgers_to_seconds, seconds_to_ledgers};
 
 /// Minimum number of ledgers the deadline must be ahead of the current ledger
