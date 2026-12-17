@@ -27,6 +27,14 @@
 //!   `.safe_into_u64()`, `.safe_into_u128()`, etc.
 //! - [`time`] — ledger/seconds conversion helpers with ceiling rounding.
 //! - [`ownable`] — two-step ownership transfer with standard events.
+//! - [`reentrancy`] — [`non_reentrant!`] macro and [`NonReentrantLock`] RAII
+//!   guard that releases on success, error and panic paths.
+//! - [`access_control`] — role-based access control (`Admin`, `Minter`,
+//!   `Pauser`, `Auditor`, …) with governance-safe role renunciation.
+//! - [`compact_key`] — single-byte-discriminant storage keys with
+//!   backwards-compatible migration from legacy enum keys.
+//! - [`archival`] — archived persistent entry inspection and restoration
+//!   helpers.
 //! - [`temp_storage`] — `env.storage().temporary()` helpers for ephemeral
 //!   nonces, locks and session keys, with the rent-savings rationale.
 //! - [`ttl`] — [`extend_instance_ttl`], the instance-storage TTL bump called
@@ -38,6 +46,10 @@ extern crate std;
 
 use soroban_sdk::{Address, Bytes, BytesN, Env, contracttype, crypto::Hash};
 
+#[allow(missing_docs)] // `#[contracterror]` / `#[contracttype]` generate undocumented items
+pub mod access_control;
+pub mod archival;
+pub mod compact_key;
 /// Standardized error taxonomy for all workspace contracts.
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod errors;
@@ -46,6 +58,8 @@ pub mod errors;
 pub mod events;
 pub mod math;
 pub mod merkle;
+#[allow(missing_docs)] // `#[contracterror]` generates undocumented items
+pub mod reentrancy;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod ownable;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
@@ -79,6 +93,14 @@ pub use events::{emit_burn, emit_initialized, emit_mint, emit_paused, emit_trans
 pub use safe_cast::{CastError, SafeCast, to_i128, to_u32, to_u64, to_u128, u128_to_i128, u128_to_u64, u64_to_i128, u64_to_u128};
 pub use upgrade::{commit_wasm_hash, get_current_wasm_hash, get_interface_hash, set_interface_hash, validate_wasm_hash};
 pub use time::{LEDGER_SECONDS, ledgers_to_seconds, seconds_to_ledgers};
+pub use access_control::{
+    AccessControlError, Role, get_role_admin, grant_role, has_role, init_access_control,
+    renounce_admin_permanently, renounce_role, require_role, revoke_role, role_member_count,
+    set_role_admin,
+};
+pub use archival::{EntryStatus, entry_status, restore_persistent, restore_persistent_batch, ttl_remaining};
+pub use compact_key::{account_key, compact_tag, get_compat, get_or_migrate, indexed_key, migrate_key, split_tag};
+pub use reentrancy::{NonReentrantLock, ReentrancyError, non_reentrant};
 pub use ttl::{
     INSTANCE_TTL_EXTEND_TO, INSTANCE_TTL_THRESHOLD, bump_instance_default, extend_instance_ttl,
 };
