@@ -30,6 +30,21 @@ package = "soroban-auction-template"
 path = "../contracts/dao"
 package = "soroban-dao-template"
 
+[dependencies.swap]
+path = "../contracts/swap"
+package = "soroban-swap-template"
+features = ["testutils"]
+
+[dependencies.oracle]
+path = "../contracts/oracle"
+package = "soroban-oracle-template"
+features = ["testutils"]
+
+[dependencies.timelock]
+path = "../contracts/timelock"
+package = "soroban-timelock-template"
+features = ["testutils"]
+
 [[bin]]
 name = "multisig_state_machine"
 path = "fuzz_targets/multisig_state_machine.rs"
@@ -68,6 +83,34 @@ bench = false
 [[bin]]
 name = "dao_fuzz"
 path = "fuzz_targets/dao_fuzz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "swap_invariant"
+path = "fuzz_targets/swap_invariant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dutch_price_decay"
+path = "fuzz_targets/dutch_price_decay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_outlier_robustness"
+path = "fuzz_targets/oracle_outlier_robustness.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timelock_state_machine"
+path = "fuzz_targets/timelock_state_machine.rs"
 test = false
 doc = false
 bench = false
