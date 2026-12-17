@@ -30,6 +30,9 @@ package = "soroban-auction-template"
 path = "../contracts/dao"
 package = "soroban-dao-template"
 
+[dependencies.soroban-escrow-template]
+path = "../contracts/escrow"
+package = "soroban-escrow-template"
 [dependencies.swap]
 path = "../contracts/swap"
 package = "soroban-swap-template"
@@ -88,6 +91,8 @@ doc = false
 bench = false
 
 [[bin]]
+name = "storage_key_collision"
+path = "fuzz_targets/storage_key_collision.rs"
 name = "swap_invariant"
 path = "fuzz_targets/swap_invariant.rs"
 test = false
