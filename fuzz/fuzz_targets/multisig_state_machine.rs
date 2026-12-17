@@ -68,6 +68,107 @@ impl Model {
         }
     }
 
+    /// Total weight of all currently active signers.
+    fn total_active_weight(&self) -> u32 {
+        let mut total: u32 = 0;
+        for i in 0..self.weights.len() {
+            total = total
+                .checked_add(self.weights.get(i).unwrap())
+                .expect("weight overflow");
+        }
+        total
+    }
+
+    /// Add a new signer with the given weight.
+    ///
+    /// Mirrors `add_signer`: the signer must not already be registered and the
+    /// weight must be positive. Returns `true` if the signer was added.
+    fn add_signer(&mut self, signer: &Address, weight: u32) -> bool {
+        if weight == 0 {
+            return false;
+        }
+        if self.weight_of(signer).is_some() {
+            return false;
+        }
+        self.signers.push_back(signer.clone());
+        self.weights.push_back(weight);
+        self.config_nonce += 1;
+        true
+    }
+
+    /// Remove an existing signer.
+    ///
+    /// Mirrors `remove_signer`: the signer must exist, removing it must not
+    /// leave the wallet with zero signers, and the remaining total weight must
+    /// still be able to reach the threshold. Returns `true` if removed.
+    fn remove_signer(&mut self, signer: &Address) -> bool {
+        let idx = match self.signer_index(signer) {
+            Some(i) => i,
+            None => return false,
+        };
+        if self.signers.len() <= 1 {
+            return false;
+        }
+        let removed_weight = self.weights.get(idx).unwrap();
+        let remaining = self.total_active_weight() - removed_weight;
+        if remaining < self.threshold {
+            return false;
+        }
+
+        // Invalidate every pending transaction that carries the removed signature.
+        for i in 0..self.txs.len() {
+            let mut tx = self.txs.get(i).unwrap();
+            if tx.executed {
+                continue;
+            }
+            let mut signed_by_removed = false;
+            for j in 0..tx.signatures.len() {
+                if tx.signatures.get(j).unwrap() == *signer {
+                    signed_by_removed = true;
+                    break;
+                }
+            }
+            if signed_by_removed {
+                tx.invalidated = true;
+                tx.signatures = Vec::new(&self.env);
+                tx.accumulated_weight = 0;
+                self.txs.set(i, tx);
+            }
+        }
+
+        self.signers.remove(idx);
+        self.weights.remove(idx);
+        self.config_nonce += 1;
+        true
+    }
+
+    /// Update the threshold.
+    ///
+    /// Mirrors `set_threshold`: the threshold must be at least 1 and must not
+    /// exceed the total weight of the active signers. Returns `true` if the
+    /// threshold was updated.
+    fn set_threshold(&mut self, threshold: u32) -> bool {
+        if threshold == 0 {
+            return false;
+        }
+        if threshold > self.total_active_weight() {
+            return false;
+        }
+        self.threshold = threshold;
+        self.config_nonce += 1;
+        true
+    }
+
+    /// Index of a registered signer, or `None` if not registered.
+    fn signer_index(&self, signer: &Address) -> Option<u32> {
+        for i in 0..self.signers.len() {
+            if self.signers.get(i).unwrap() == *signer {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     /// Weight of a signer, or `None` if the address is not a registered signer.
     fn weight_of(&self, signer: &Address) -> Option<u32> {
         for i in 0..self.signers.len() {
@@ -252,6 +353,35 @@ impl Model {
 
     /// Assert every invariant that must hold after each operation.
     fn check_invariants(&self, now: u32) {
+        // Invariant 7: the threshold is always reachable by the active signers.
+        assert!(
+            self.threshold >= 1,
+            "threshold must be at least 1"
+        );
+        assert!(
+            self.threshold <= self.total_active_weight(),
+            "threshold exceeds total active signer weight (unreachable state)"
+        );
+        // Invariant 8: the signer set is non-empty and unique.
+        assert!(
+            self.signers.len() > 0,
+            "wallet must retain at least one signer"
+        );
+        assert_eq!(
+            self.signers.len(),
+            self.weights.len(),
+            "signer and weight vectors out of sync"
+        );
+        for a in 0..self.signers.len() {
+            for b in (a + 1)..self.signers.len() {
+                assert_ne!(
+                    self.signers.get(a).unwrap(),
+                    self.signers.get(b).unwrap(),
+                    "duplicate signer in signer set"
+                );
+            }
+        }
+
         for i in 0..self.txs.len() {
             let tx = self.txs.get(i).unwrap();
 
@@ -347,7 +477,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     for _ in 0..64 {
-        let op = next() % 6;
+        let op = next() % 9;
         match op {
             0 => {
                 // Advance ledger time.
@@ -431,7 +561,7 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
-            _ => {
+            6 => {
                 // Replace a signer with a fresh address.
                 if model.signers.len() > 0 {
                     let old_signer = model
@@ -463,6 +593,103 @@ fuzz_target!(|data: &[u8]| {
                         }
                     }
                 }
+            }
+            7 => {
+                // Add a new signer with a random weight.
+                let new_signer = Address::generate(&env);
+                let weight = (next() as u32 % 5) + 1;
+                let signers_before = model.signers.len();
+                let total_before = model.total_active_weight();
+                let added = model.add_signer(&new_signer, weight);
+                if added {
+                    assert_eq!(
+                        model.signers.len(),
+                        signers_before + 1,
+                        "add_signer must grow the signer set"
+                    );
+                    assert_eq!(
+                        model.total_active_weight(),
+                        total_before + weight,
+                        "add_signer must add the signer weight"
+                    );
+                } else {
+                    // Rejected add must leave the configuration untouched.
+                    assert_eq!(
+                        model.signers.len(),
+                        signers_before,
+                        "rejected add_signer mutated signer set"
+                    );
+                    assert_eq!(
+                        model.total_active_weight(),
+                        total_before,
+                        "rejected add_signer mutated total weight"
+                    );
+                }
+            }
+            8 => {
+                // Remove a random signer, or adjust the threshold.
+                if next() % 2 == 0 {
+                    if model.signers.len() > 0 {
+                        let signer = model
+                            .signers
+                            .get(next() as u32 % model.signers.len())
+                            .unwrap();
+                        let signers_before = model.signers.len();
+                        let total_before = model.total_active_weight();
+                        let threshold_before = model.threshold;
+                        let removed = model.remove_signer(&signer);
+                        if removed {
+                            assert_eq!(
+                                model.signers.len(),
+                                signers_before - 1,
+                                "remove_signer must shrink the signer set"
+                            );
+                            assert!(
+                                model.total_active_weight() < total_before,
+                                "remove_signer must reduce total weight"
+                            );
+                        } else {
+                            // Rejected removal must leave the configuration intact.
+                            assert_eq!(
+                                model.signers.len(),
+                                signers_before,
+                                "rejected remove_signer mutated signer set"
+                            );
+                            assert_eq!(
+                                model.total_active_weight(),
+                                total_before,
+                                "rejected remove_signer mutated total weight"
+                            );
+                            assert_eq!(
+                                model.threshold,
+                                threshold_before,
+                                "rejected remove_signer mutated threshold"
+                            );
+                        }
+                    }
+                } else {
+                    let total_before = model.total_active_weight();
+                    let threshold_before = model.threshold;
+                    let new_threshold = (next() as u32) % (total_before + 2);
+                    let updated = model.set_threshold(new_threshold);
+                    if updated {
+                        assert_eq!(
+                            model.threshold,
+                            new_threshold,
+                            "set_threshold did not apply the new threshold"
+                        );
+                    } else {
+                        // Rejected threshold must leave the previous value intact.
+                        assert_eq!(
+                            model.threshold,
+                            threshold_before,
+                            "rejected set_threshold mutated threshold"
+                        );
+                    }
+                }
+            }
+            _ => {
+                // Unreachable: op is bounded by the modulo above.
             }
         }
 
