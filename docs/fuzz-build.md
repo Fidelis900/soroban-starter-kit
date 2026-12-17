@@ -105,3 +105,33 @@ errors larger than one unit, or overflow/panic on `u128::MAX`, fail the run.
   smoke check, or let it run longer to sweep the `u128` range.
 - Crashes are written to `fuzz/artifacts/<target>/`; reproduce with
   `cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<crash-file>`.
+## Invariant fuzz targets
+
+The following libFuzzer targets live in `fuzz/fuzz_targets/`. Each one drives a contract's pure
+math or state logic with arbitrary inputs and asserts an invariant on every iteration.
+
+| Target | Source | Invariant asserted | Required iterations |
+| --- | --- | --- | --- |
+| `swap_invariant` | `fuzz/fuzz_targets/swap_invariant.rs` | AMM constant-product `k` is non-decreasing across arbitrary sequences of buy and sell orders with random reserves and fees | 100,000 |
+| `dutch_price_decay` | `fuzz/fuzz_targets/dutch_price_decay.rs` | Dutch auction price decays monotonically: `price(t2) <= price(t1)` for all `t2 >= t1` | 50,000 |
+| `oracle_outlier_robustness` | `fuzz/fuzz_targets/oracle_outlier_robustness.rs` | The oracle median stays within honest bounds when adversarial reporters submit extreme values (`0`, `u64::MAX`), even with a Byzantine reporter fraction | — |
+| `timelock_state_machine` | `fuzz/fuzz_targets/timelock_state_machine.rs` | No timelocked transaction can be executed more than once across random queue/cancel/execute sequences | 10,000 |
+
+### Running the targets
+
+```sh
+# AMM swap invariant (100,000 cycles)
+cargo +nightly fuzz run swap_invariant -- -runs=100000
+
+# Dutch auction price decay (50,000 iterations)
+cargo +nightly fuzz run dutch_price_decay -- -runs=50000
+
+# Oracle median outlier rejection
+cargo +nightly fuzz run oracle_outlier_robustness
+
+# Timelock lifecycle state machine (10,000 state sequences)
+cargo +nightly fuzz run timelock_state_machine -- -runs=10000
+```
+
+A run is considered passing when it completes the required iteration count with zero assertion
+failures and no panics.
