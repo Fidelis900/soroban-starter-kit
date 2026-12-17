@@ -3,17 +3,26 @@
 
 use soroban_sdk::{Address, Env, Symbol, Vec, contracttype};
 
-/// Payload of the `cancelled_with_compensation` event, emitted when the seller
-/// cancels inside the grace window after at least one bid has been placed.
+/// Payload of the `AuctionCancelledWithCompensation` event (topic symbol
+/// `cancelled_with_compensation`), emitted when the seller cancels inside the
+/// grace window after at least one bid has been placed (issue #1072).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuctionCancelledWithCompensation {
+    /// The cancelled auction. Each auction is its own contract instance, so
+    /// the contract address is the auction id.
+    pub auction_id: Address,
     /// The seller who cancelled the auction.
     pub seller: Address,
     /// The highest bidder at the time of cancellation.
     pub top_bidder: Address,
+    /// The top bidder's escrowed bid, returned in full.
+    pub refund_amount: i128,
     /// Compensation fee credited to `top_bidder` on top of their bid refund.
     pub compensation_amount: i128,
+    /// `refund_amount + compensation_amount`, credited to the top bidder's
+    /// pending balance and claimable via `withdraw`.
+    pub total_payout: i128,
 }
 
 pub fn started(env: &Env, seller: &Address, start_price: i128, deadline: u32) {
@@ -98,15 +107,6 @@ pub fn auction_extended(env: &Env, auction_id: &Address, new_deadline: u32) {
     );
 }
 
-/// Emitted when a late bid triggers an anti-sniping extension of the auction
-/// deadline, identifying the affected auction and its new `end_ledger`.
-pub fn auction_extended(env: &Env, auction_id: u32, new_deadline: u32) {
-    env.events().publish(
-        (Symbol::new(env, "auction_extended"), auction_id),
-        new_deadline,
-    );
-}
-
 pub fn max_deadline_reached(env: &Env, max_deadline: u32) {
     env.events()
         .publish((Symbol::new(env, "max_deadline_reached"),), max_deadline);
@@ -125,10 +125,18 @@ pub fn cancelled_batch(env: &Env, seller: &Address, auction_ids: &Vec<u32>) {
     );
 }
 
+/// Emits [`AuctionCancelledWithCompensation`] under the topics
+/// `("cancelled_with_compensation", seller)`.
+///
+/// `refund_amount + compensation_amount` is computed with checked arithmetic
+/// by the caller before any state changes, so the saturating add here can
+/// never actually saturate.
 pub fn cancelled_with_compensation(
     env: &Env,
+    auction_id: &Address,
     seller: &Address,
     top_bidder: &Address,
+    refund_amount: i128,
     compensation_amount: i128,
 ) {
     env.events().publish(
@@ -137,9 +145,12 @@ pub fn cancelled_with_compensation(
             seller.clone(),
         ),
         AuctionCancelledWithCompensation {
+            auction_id: auction_id.clone(),
             seller: seller.clone(),
             top_bidder: top_bidder.clone(),
+            refund_amount,
             compensation_amount,
+            total_payout: refund_amount.saturating_add(compensation_amount),
         },
     );
 }

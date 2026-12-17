@@ -201,6 +201,43 @@ fn bump_temporary(env: &Env, key: &DataKey) {
 }
 ```
 
+### 3.3.1 Shared helpers in `soroban-common` (issues #1506, #1507)
+
+The templates do not hand-roll these calls. `contracts/common` provides:
+
+- `soroban_common::extend_instance_ttl(env, threshold, extend_to)`: a thin
+  wrapper over `env.storage().instance().extend_ttl(threshold, extend_to)`,
+  plus `bump_instance_default(env)`, which uses `INSTANCE_TTL_THRESHOLD`
+  (~7 days) and `INSTANCE_TTL_EXTEND_TO` (~30 days). Every contract's local
+  `bump_instance` / `bump` helper delegates to it, and every state-mutating
+  entry point calls that helper. In the auction contract this covers `start`,
+  `start_dutch`, `bid`, `bid_with_credit`, `buy`, `cancel`, `end`,
+  `withdraw`, `withdraw_seller_proceeds` and `cancel_auctions_batch`.
+- `soroban_common::temp_storage`: `set_temp`, `get_temp`, `has_temp`,
+  `remove_temp`, `extend_temp_ttl`, `try_acquire_lock` / `release_lock`, and
+  `consume_nonce`, with default TTLs `TEMP_LOCK_TTL` (~1 h),
+  `TEMP_DEFAULT_TTL` (~1 day) and `TEMP_SESSION_TTL` (~7 days).
+
+#### Why transient keys belong in temporary storage
+
+| Concern | Persistent | Temporary |
+|---------|------------|-----------|
+| Rent rate per byte-ledger | persistent schedule | lower, temporary schedule |
+| On TTL expiry | archived; must be restored (fee) before reuse | deleted; nothing to restore |
+| Clean-up cost | explicit `remove` (a write) or archival bloat | free: expiry *is* the clean-up |
+| Natural TTL | long bumps (~30 days) to avoid archival | sized to the data's real lifetime |
+
+Replay-protection nonces, execution locks, and session keys only need to
+exist for a bounded window. Keeping them in persistent storage means paying
+the higher rate for long bumps, and then either paying to delete them or
+leaving archived garbage behind. Moving them to temporary storage with a TTL
+that matches their real lifetime removes both costs.
+
+Only use temporary storage when losing the entry is safe. A nonce's TTL must
+outlive whatever it protects (for example a signature's expiry ledger), or
+the nonce becomes replayable once its entry expires. Never keep balances,
+escrowed amounts, or ownership in temporary storage.
+
 ### 3.4 Batch bumping with a keeper entry point
 
 Expose a permissioned entry point that bumps a batch of keys. This lets an off-chain keeper renew many entries in a single transaction.
