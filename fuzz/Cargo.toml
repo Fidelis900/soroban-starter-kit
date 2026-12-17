@@ -30,6 +30,14 @@ package = "soroban-auction-template"
 path = "../contracts/dao"
 package = "soroban-dao-template"
 
+[dependencies.airdrop]
+path = "../contracts/airdrop"
+package = "soroban-airdrop-template"
+features = ["testutils"]
+
+[dependencies.ballot]
+path = "../contracts/ballot"
+package = "soroban-ballot"
 [dependencies.soroban-escrow-template]
 path = "../contracts/escrow"
 package = "soroban-escrow-template"
@@ -91,6 +99,8 @@ doc = false
 bench = false
 
 [[bin]]
+name = "airdrop_merkle_proof"
+path = "fuzz_targets/airdrop_merkle_proof.rs"
 name = "storage_key_collision"
 path = "fuzz_targets/storage_key_collision.rs"
 name = "swap_invariant"
@@ -100,6 +110,8 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ballot_isqrt_precision"
+path = "fuzz_targets/ballot_isqrt_precision.rs"
 name = "dutch_price_decay"
 path = "fuzz_targets/dutch_price_decay.rs"
 test = false
