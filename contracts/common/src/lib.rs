@@ -8,16 +8,23 @@
 //! across the contract crates, and the audited fixed-point arithmetic helpers
 //! ([`math`]) used for checked multiplication, division, and scale conversion.
 //!
-//! The [`math`] module exposes [`FixedPoint`] / [`FixedPoint128`] along with
-//! the free functions [`mul_div`], [`mul_div_up`], [`mul_div_nearest`],
-//! [`to_scale`], and [`from_scale`], all of which perform overflow-checked
-//! arithmetic and return [`FixedPointError`] on failure.
+//! The [`math`] module exposes [`FixedPoint128`] along with the free functions
+//! [`mul_div`], [`mul_div_up`], [`mul_div_nearest`], [`to_scale`], and
+//! [`from_scale`], all of which perform overflow-checked arithmetic and return
+//! [`FixedPointError`] on failure.
 //!
 //! Additional standardized helpers:
 //!
+//! - [`errors`] — standardized error taxonomy partitioned into numeric ranges
+//!   (`100–199` Auth, `200–299` Balance, `300–399` Math, `400–499` Validation,
+//!   `500–599` Upgrade, `600–699` Event) and exported as [`CommonError`].
+//! - [`events`] — structured event-emitting helpers enforcing the 3-topic
+//!   schema `(CONTRACT_ID, EVENT_TYPE, ENTITY_ID)`.  Use [`emit_event!`] for
+//!   ergonomic emission at call sites.
 //! - [`pausable`] — unified pause flag storage, events, and guard enforcement.
-//! - [`safe_cast`] — checked integer casts that return [`CastError`] instead of
-//!   silently truncating.
+//! - [`safe_cast`] — checked integer casts returning [`CastError`] instead of
+//!   silently truncating.  Also provides the [`SafeCast`] trait for
+//!   `.safe_into_u64()`, `.safe_into_u128()`, etc.
 //! - [`time`] — ledger/seconds conversion helpers with ceiling rounding.
 //! - [`ownable`] — two-step ownership transfer with standard events.
 //! - [`reentrancy`] — [`non_reentrant!`] macro and [`NonReentrantLock`] RAII
@@ -28,6 +35,11 @@
 //!   backwards-compatible migration from legacy enum keys.
 //! - [`archival`] — archived persistent entry inspection and restoration
 //!   helpers.
+//! - [`temp_storage`] — `env.storage().temporary()` helpers for ephemeral
+//!   nonces, locks and session keys, with the rent-savings rationale.
+//! - [`ttl`] — [`extend_instance_ttl`], the instance-storage TTL bump called
+//!   from every state-mutating entry point.
+//! - [`upgrade`] — WASM hash validation guards for contract upgrades.
 
 #[cfg(test)]
 extern crate std;
@@ -38,6 +50,12 @@ use soroban_sdk::{Address, Bytes, BytesN, Env, contracttype, crypto::Hash};
 pub mod access_control;
 pub mod archival;
 pub mod compact_key;
+/// Standardized error taxonomy for all workspace contracts.
+#[allow(missing_docs)] // `#[contracterror]` generates undocumented items
+pub mod errors;
+/// Structured event-emitting helpers (3-topic schema: contract_id, event_type, entity_id).
+#[allow(missing_docs)] // macro-generated items in this module lack doc comments
+pub mod events;
 pub mod math;
 pub mod merkle;
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
@@ -49,7 +67,12 @@ pub mod pausable;
 /// Checked numeric conversions.
 #[allow(missing_docs)] // `#[contracterror]` generates undocumented items
 pub mod safe_cast;
+pub mod temp_storage;
 pub mod time;
+pub mod ttl;
+/// Contract upgrade validation helpers.
+#[allow(missing_docs)] // `#[contracttype]` generates undocumented items
+pub mod upgrade;
 
 pub use math::{
     FixedPoint128, FixedPointError, fixed_sqrt, fixed_sqrt_scaled, from_scale, mul_div, mul_div_nearest, mul_div_up,
@@ -61,6 +84,14 @@ pub use ownable::{
 };
 pub use pausable::{PausableError, is_paused, require_not_paused, set_paused};
 pub use safe_cast::{CastError, to_i128, to_u32, to_u64};
+pub use temp_storage::{
+    TEMP_DEFAULT_TTL, TEMP_LOCK_TTL, TEMP_SESSION_TTL, consume_nonce, extend_temp_ttl, get_temp,
+    has_temp, release_lock, remove_temp, set_temp, try_acquire_lock,
+};
+pub use errors::CommonError;
+pub use events::{emit_burn, emit_initialized, emit_mint, emit_paused, emit_transfer, emit_unpaused, emit_upgraded};
+pub use safe_cast::{CastError, SafeCast, to_i128, to_u32, to_u64, to_u128, u128_to_i128, u128_to_u64, u64_to_i128, u64_to_u128};
+pub use upgrade::{commit_wasm_hash, get_current_wasm_hash, get_interface_hash, set_interface_hash, validate_wasm_hash};
 pub use time::{LEDGER_SECONDS, ledgers_to_seconds, seconds_to_ledgers};
 pub use access_control::{
     AccessControlError, Role, get_role_admin, grant_role, has_role, init_access_control,
@@ -70,6 +101,9 @@ pub use access_control::{
 pub use archival::{EntryStatus, entry_status, restore_persistent, restore_persistent_batch, ttl_remaining};
 pub use compact_key::{account_key, compact_tag, get_compat, get_or_migrate, indexed_key, migrate_key, split_tag};
 pub use reentrancy::{NonReentrantLock, ReentrancyError, non_reentrant};
+pub use ttl::{
+    INSTANCE_TTL_EXTEND_TO, INSTANCE_TTL_THRESHOLD, bump_instance_default, extend_instance_ttl,
+};
 
 /// Minimum number of ledgers the deadline must be ahead of the current ledger
 /// when initializing an escrow. Enforced by the contract; tests must respect
@@ -205,7 +239,7 @@ where
 /// extend_ttl_instance(&env, 120_960, 518_400);
 /// ```
 pub fn extend_ttl_instance(env: &Env, threshold: u32, extend_to: u32) {
-    env.storage().instance().extend_ttl(threshold, extend_to);
+    extend_instance_ttl(env, threshold, extend_to);
 }
 
 /// Extends the TTL of a persistent storage entry if the current TTL is below
@@ -719,7 +753,7 @@ mod tests {
 /// bump_instance(&env);
 /// ```
 pub fn bump_instance(env: &Env) {
-    extend_ttl_instance(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 // ─── Generic get_required helper ────────────────────────────────────────────

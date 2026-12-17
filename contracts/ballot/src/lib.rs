@@ -106,9 +106,7 @@ pub const MIN_VOTING_DURATION: u32 = 10;
 const BITSET_WORD_BITS: u32 = 128;
 
 fn bump(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 pub use ballot_result::BallotResult;

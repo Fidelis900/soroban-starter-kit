@@ -4,36 +4,40 @@
     clippy::panic,
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
-    clippy::as_conversions
+    clippy::as_conversions,
+    clippy::cast_possible_truncation
 )]
 #![cfg(test)]
 
-use std::format;
-use std::vec;
-use std::{format, vec, vec::Vec};
+use std::{vec, vec::Vec};
 
 use proptest::prelude::*;
 use soroban_sdk::{
     Address, Env,
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, IssuerFlags, Ledger as _},
     token::{Client as TokenClient, StellarAssetClient},
 };
 
-use crate::{AuctionContract, AuctionContractClient, AuctionError};
 use crate::dutch::price_at;
-use crate::{AuctionContract, AuctionContractClient, AuctionError, DataKey, DutchConfig};
+use crate::{
+    ANTI_SNIPE_EXTENSION_LEDGERS, ANTI_SNIPE_WINDOW_LEDGERS, AuctionContract,
+    AuctionContractClient, AuctionError, DataKey, DutchConfig, MIN_BID_INCREMENT_BPS,
+};
 
-fn setup_auction<'a>(
-    env: &'a Env,
+/// Register an auction with a fresh SAC token (revocable, so tests can freeze
+/// accounts) and start it with no reserve, default anti-sniping, no
+/// cancellation grace, no buy-it-now and no NFT.
+fn setup_auction(
+    env: &Env,
     start_price: i128,
     min_increment: i128,
-) -> (AuctionContractClient<'a>, Address, Address, Address) {
+) -> (AuctionContractClient<'_>, Address, Address, Address) {
     let seller = Address::generate(env);
-    let sac_admin = Address::generate(env);
-    let sac = env.register_stellar_asset_contract_v2(sac_admin);
+    let sac = env.register_stellar_asset_contract_v2(Address::generate(env));
+    sac.issuer().set_flag(IssuerFlags::RevocableFlag);
     let token_addr = sac.address();
 
-    let auction_addr = env.register_contract(None, AuctionContract);
+    let auction_addr = env.register(AuctionContract, ());
     let client = AuctionContractClient::new(env, &auction_addr);
 
     let deadline = env.ledger().sequence() + 1000;
@@ -50,29 +54,41 @@ fn setup_auction<'a>(
         &0,
         &None,
         &None,
+        &None,
     );
 
     (client, seller, token_addr, auction_addr)
 }
 
+/// Smallest valid bid above an existing `highest_bid` (both the absolute and
+/// the percentage increment), mirroring the contract.
+fn next_min_bid(highest_bid: i128, min_increment: i128) -> i128 {
+    let pct = highest_bid + (highest_bid * MIN_BID_INCREMENT_BPS + 9_999) / 10_000;
+    (highest_bid + min_increment).max(pct)
+}
+
 // ---------------------------------------------------------------------------
-// Issue #1073 — stateful model-based balance conservation harness
+// Issue #1073 — stateful model-based invariant harness
 //
 // A random auction configuration and a random interleaving of `start`, `bid`,
-// `withdraw`, `extend` (ledger advance), `cancel` and `end` calls are applied
-// both to the real contract and to a plain-Rust reference model. After every
-// step the harness asserts:
+// `withdraw`, `extend` (ledger advance, driving anti-sniping extensions,
+// deadline expiry and the end of the cancellation grace window), `cancel`
+// (plain or grace-window with compensation, issue #1072), `end`, and
+// `freeze` / `unfreeze` (making push refunds fail so they fall back to
+// pending balances) is applied both to the real contract and to a plain-Rust
+// reference model. After every step the harness asserts:
 //
-// * Balance conservation:
-//   `contract_token_balance >= highest_bid + sum(pending_refunds)`, where
-//   `highest_bid` counts only while it is still escrowed (auction live).
-//   The model additionally pins this to exact equality.
-// * Model agreement: every call succeeds or fails exactly as the model
-//   predicts, and highest bid, deadline, flags and pending refunds match.
-// * Refund accessibility: every `withdraw` pays out exactly the refund the
-//   model says the bidder is owed.
-// * Zero trapped funds: once the auction is settled or cancelled and every
-//   participant has withdrawn, the contract holds no tokens.
+// 1. Balance conservation:
+//    `contract_token_balance >= highest_bid + sum(pending_refunds)`, where
+//    `highest_bid` counts only while it is still escrowed (auction live). The
+//    model additionally pins this to exact equality.
+// 2. Exact refunds: every participant's wallet balance equals the model's to
+//    the unit, so every outbid / refunded / compensated bidder receives
+//    exactly what they are owed, whether pushed instantly or withdrawn.
+// 3. Model agreement: every call succeeds or fails exactly as predicted, and
+//    highest bid, deadline, flags and pending refunds match.
+// 4. Zero trapped funds: once the auction is settled or cancelled and every
+//    participant has withdrawn, the contract holds no tokens.
 // ---------------------------------------------------------------------------
 
 const BIDDERS: usize = 4;
@@ -98,7 +114,7 @@ prop_compose! {
         duration in 20u32..=80,
         reserve_price in proptest::option::of(1i128..=3_000),
         extension_window in 0u32..=10,
-        max_extension in 0u32..=30,
+        max_extension in 0u32..=40,
         grace in 0u32..=30,
         fee in 0i128..=500,
     ) -> Params {
@@ -125,25 +141,41 @@ enum Action {
     LowBid { bidder: usize },
     /// Claim any pending refund.
     Withdraw { bidder: usize },
-    /// Advance the ledger, driving deadline expiry, anti-sniping extensions
-    /// and the end of the cancellation grace window.
+    /// Advance the ledger.
     Extend { ledgers: u32 },
-    /// Seller cancellation (plain or grace-window with compensation).
+    /// Seller cancellation.
     Cancel,
     /// Settle the auction.
     End,
+    /// Deauthorize a bidder so transfers to/from them fail.
+    Freeze { bidder: usize },
+    /// Re-authorize a bidder.
+    Unfreeze { bidder: usize },
 }
 
 fn action_strategy() -> impl Strategy<Value = Action> {
     prop_oneof![
         1 => Just(Action::Start),
-        6 => (0..BIDDERS, 0i128..=500).prop_map(|(bidder, raise)| Action::Bid { bidder, raise }),
+        8 => (0..BIDDERS, 0i128..=500).prop_map(|(bidder, raise)| Action::Bid { bidder, raise }),
         1 => (0..BIDDERS).prop_map(|bidder| Action::LowBid { bidder }),
         3 => (0..BIDDERS).prop_map(|bidder| Action::Withdraw { bidder }),
         3 => (1u32..=15).prop_map(|ledgers| Action::Extend { ledgers }),
         1 => Just(Action::Cancel),
         1 => Just(Action::End),
+        1 => (0..BIDDERS).prop_map(|bidder| Action::Freeze { bidder }),
+        1 => (0..BIDDERS).prop_map(|bidder| Action::Unfreeze { bidder }),
     ]
+}
+
+/// What the model expects a call to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expect {
+    Ok,
+    /// A specific contract error.
+    Err(AuctionError),
+    /// The call traps inside a token transfer (frozen account); the whole
+    /// invocation reverts and no state changes.
+    Trap,
 }
 
 /// Reference model of the auction's accounting.
@@ -156,6 +188,9 @@ struct Model {
     highest_bid: i128,
     highest_bidder: Option<usize>,
     pending: [i128; BIDDERS],
+    wallet: [i128; BIDDERS],
+    frozen: [bool; BIDDERS],
+    seller_wallet: i128,
     settled: bool,
     cancelled: bool,
 }
@@ -164,6 +199,7 @@ impl Model {
     fn new(params: Params, start_ledger: u32, deadline: u32) -> Self {
         let highest_bid = params.start_price - 1;
         let max_deadline = deadline + params.max_extension;
+        let seller_wallet = params.fee;
         Self {
             params,
             max_deadline,
@@ -173,16 +209,23 @@ impl Model {
             highest_bid,
             highest_bidder: None,
             pending: [0; BIDDERS],
+            wallet: [BIDDER_FUNDS; BIDDERS],
+            frozen: [false; BIDDERS],
+            seller_wallet,
             settled: false,
             cancelled: false,
         }
     }
 
+    fn has_bid(&self) -> bool {
+        self.highest_bid >= self.params.start_price
+    }
+
     fn min_required(&self) -> i128 {
-        if self.highest_bid < self.params.start_price {
-            self.params.start_price
+        if self.has_bid() {
+            next_min_bid(self.highest_bid, self.params.min_increment)
         } else {
-            self.highest_bid + self.params.min_increment
+            self.params.start_price
         }
     }
 
@@ -200,82 +243,134 @@ impl Model {
         self.escrowed_bid() + self.pending.iter().sum::<i128>()
     }
 
-    fn bid(&mut self, bidder: usize, amount: i128) -> Result<(), AuctionError> {
+    /// Push `amount` to `bidder`, falling back to a pending refund if they
+    /// cannot receive (issue #1483).
+    fn refund_now(&mut self, bidder: usize, amount: i128) {
+        if self.frozen[bidder] {
+            self.pending[bidder] += amount;
+        } else {
+            self.wallet[bidder] += amount;
+        }
+    }
+
+    fn bid(&mut self, bidder: usize, amount: i128) -> Expect {
         if amount <= 0 {
-            return Err(AuctionError::InvalidAmount);
+            return Expect::Err(AuctionError::InvalidAmount);
         }
-        if self.cancelled || self.ledger > self.deadline {
-            return Err(AuctionError::AuctionEnded);
+        if self.cancelled || self.settled || self.ledger > self.deadline {
+            return Expect::Err(AuctionError::AuctionEnded);
         }
-        if amount < self.min_required() {
-            return Err(AuctionError::BidTooLow);
+        if self.has_bid() {
+            if amount < self.highest_bid + self.params.min_increment {
+                return Expect::Err(AuctionError::BidTooLow);
+            }
+            if amount < next_min_bid(self.highest_bid, self.params.min_increment) {
+                return Expect::Err(AuctionError::BidIncrementTooLow);
+            }
+        } else if amount < self.params.start_price {
+            return Expect::Err(AuctionError::BidTooLow);
         }
+        if self.frozen[bidder] {
+            // Paying the bid into escrow fails and reverts everything.
+            return Expect::Trap;
+        }
+
         if let Some(prev) = self.highest_bidder {
-            self.pending[prev] += self.highest_bid;
+            self.refund_now(prev, self.highest_bid);
         }
+        self.wallet[bidder] -= amount;
         self.highest_bidder = Some(bidder);
         self.highest_bid = amount;
 
-        let window = self.params.extension_window;
-        if window > 0 && self.deadline.saturating_sub(self.ledger) <= window {
-            self.deadline = self.deadline.saturating_add(window).min(self.max_deadline);
+        let (window, extension) = if self.params.extension_window > 0 {
+            (self.params.extension_window, self.params.extension_window)
+        } else {
+            (ANTI_SNIPE_WINDOW_LEDGERS, ANTI_SNIPE_EXTENSION_LEDGERS)
+        };
+        if self.deadline - self.ledger <= window {
+            let new_deadline = (self.deadline + extension).min(self.max_deadline);
+            self.deadline = self.deadline.max(new_deadline);
         }
-        Ok(())
+        Expect::Ok
     }
 
-    fn cancel(&mut self) -> Result<(), AuctionError> {
+    fn cancel(&mut self) -> Expect {
         if self.settled || self.cancelled {
-            return Err(AuctionError::AlreadyEnded);
+            return Expect::Err(AuctionError::AlreadyEnded);
         }
         if let Some(top) = self.highest_bidder {
             let grace = self.params.grace;
-            if grace == 0 || self.ledger > self.start_ledger.saturating_add(grace) {
-                return Err(AuctionError::BidAlreadyPlaced);
+            if grace == 0 || self.ledger > self.start_ledger + grace {
+                return Expect::Err(AuctionError::BidAlreadyPlaced);
             }
+            // Seller funds the compensation; top bidder is credited bid + fee.
+            self.seller_wallet -= self.params.fee;
             self.pending[top] += self.highest_bid + self.params.fee;
             self.highest_bidder = None;
         }
         self.cancelled = true;
-        Ok(())
+        Expect::Ok
     }
 
-    fn end(&mut self) -> Result<(), AuctionError> {
+    fn end(&mut self) -> Expect {
         if self.cancelled {
-            return Err(AuctionError::AlreadyEnded);
+            return Expect::Err(AuctionError::AlreadyEnded);
         }
         if self.ledger <= self.deadline {
-            return Err(AuctionError::AuctionNotEnded);
+            return Expect::Err(AuctionError::AuctionNotEnded);
         }
         if self.settled {
-            return Err(AuctionError::AlreadyEnded);
+            return Expect::Err(AuctionError::AlreadyEnded);
         }
         self.settled = true;
-        Ok(())
+        if let Some(winner) = self.highest_bidder {
+            match self.params.reserve_price {
+                Some(rp) if self.highest_bid < rp => self.refund_now(winner, self.highest_bid),
+                _ => self.seller_wallet += self.highest_bid,
+            }
+        }
+        Expect::Ok
     }
 
-    fn withdraw(&mut self, bidder: usize) -> Result<i128, AuctionError> {
+    fn withdraw(&mut self, bidder: usize) -> Expect {
         let owed = self.pending[bidder];
         if owed <= 0 {
-            return Err(AuctionError::NothingToWithdraw);
+            return Expect::Err(AuctionError::NothingToWithdraw);
+        }
+        if self.frozen[bidder] {
+            return Expect::Trap;
         }
         self.pending[bidder] = 0;
-        Ok(owed)
+        self.wallet[bidder] += owed;
+        Expect::Ok
     }
 }
 
-fn code(e: AuctionError) -> u32 {
-    e as u32
-}
-
-/// Collapse a `try_*` client result into `Ok(())` or the contract error code.
-fn outcome<T, C: core::fmt::Debug, I: core::fmt::Debug>(
-    result: Result<Result<T, C>, Result<AuctionError, I>>,
-) -> Result<(), u32> {
-    match result {
-        Ok(Ok(_)) => Ok(()),
-        Err(Ok(e)) => Err(code(e)),
-        Ok(Err(c)) => panic!("return value conversion failed: {c:?}"),
-        Err(Err(i)) => panic!("host-level invocation failure: {i:?}"),
+/// Compare a `try_*` client result against the model's expectation.
+fn check_outcome<T, C: core::fmt::Debug, I: core::fmt::Debug>(
+    got: Result<Result<T, C>, Result<AuctionError, I>>,
+    expected: Expect,
+    what: &str,
+) -> Result<(), TestCaseError> {
+    match (got, expected) {
+        (Ok(Ok(_)), Expect::Ok) => Ok(()),
+        (Err(Ok(e)), Expect::Err(want)) => {
+            prop_assert_eq!(e, want, "{}", what);
+            Ok(())
+        }
+        // A trapped token transfer may surface as any error code.
+        (Err(_), Expect::Trap) => Ok(()),
+        (got, expected) => {
+            let got = match got {
+                Ok(Ok(_)) => std::format!("Ok"),
+                Ok(Err(c)) => std::format!("conversion error {c:?}"),
+                Err(Ok(e)) => std::format!("{e:?}"),
+                Err(Err(i)) => std::format!("invoke error {i:?}"),
+            };
+            Err(TestCaseError::fail(std::format!(
+                "{what}: expected {expected:?}, got {got}"
+            )))
+        }
     }
 }
 
@@ -291,7 +386,7 @@ fn check_invariants(
     let info = client.get_info();
     let cancelled = client.is_cancelled();
 
-    // Balance conservation, computed purely from the contract's own state.
+    // (1) Balance conservation, computed purely from the contract's own state.
     let live = !info.settled && !cancelled && info.highest_bidder.is_some();
     let highest_bid_liability = if live { info.highest_bid } else { 0 };
     let pending_sum: i128 = bidders.iter().map(|b| client.get_pending(b)).sum();
@@ -302,11 +397,19 @@ fn check_invariants(
         highest_bid_liability,
         pending_sum
     );
+    // Exact conservation: the contract holds precisely what it owes.
+    prop_assert_eq!(contract_balance, model.liabilities());
 
-    // The contract agrees with the reference model.
+    // (2) Exact refunds: every wallet matches the model to the unit.
+    for (i, bidder) in bidders.iter().enumerate() {
+        prop_assert_eq!(token.balance(bidder), model.wallet[i], "wallet of bidder {}", i);
+        prop_assert_eq!(client.get_pending(bidder), model.pending[i], "pending of bidder {}", i);
+    }
+    prop_assert_eq!(token.balance(seller), model.seller_wallet);
+
+    // (3) The contract agrees with the reference model.
     prop_assert_eq!(info.highest_bid, model.highest_bid);
     prop_assert_eq!(info.deadline, model.deadline);
-    // Anti-sniping extensions never push the deadline past the cap.
     prop_assert_eq!(info.max_deadline, model.max_deadline);
     prop_assert!(info.deadline <= info.max_deadline);
     prop_assert_eq!(info.settled, model.settled);
@@ -315,12 +418,6 @@ fn check_invariants(
         info.highest_bidder,
         model.highest_bidder.map(|i| bidders[i].clone())
     );
-    for (i, bidder) in bidders.iter().enumerate() {
-        prop_assert_eq!(client.get_pending(bidder), model.pending[i]);
-    }
-
-    // Exact conservation: the contract holds precisely what it owes.
-    prop_assert_eq!(contract_balance, model.liabilities());
 
     // No tokens are created or destroyed across participants.
     let circulating = bidders.iter().map(|b| token.balance(b)).sum::<i128>()
@@ -333,7 +430,7 @@ fn check_invariants(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Stateful property: balance conservation, refund accessibility and zero
+    /// Stateful property: balance conservation, exact refunds and zero
     /// trapped funds hold across random interleaved action sequences.
     /// Closes #1073.
     #[test]
@@ -347,6 +444,7 @@ proptest! {
 
         let seller = Address::generate(&env);
         let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+        sac.issuer().set_flag(IssuerFlags::RevocableFlag);
         let token_addr = sac.address();
         let sac_client = StellarAssetClient::new(&env, &token_addr);
         let token = TokenClient::new(&env, &token_addr);
@@ -360,10 +458,10 @@ proptest! {
         }
         let total_minted = BIDDER_FUNDS * BIDDERS as i128 + params.fee;
 
-        let client =
-            AuctionContractClient::new(&env, &env.register_contract(None, AuctionContract));
+        let client = AuctionContractClient::new(&env, &env.register(AuctionContract, ()));
         let start_ledger = env.ledger().sequence();
         let deadline = start_ledger + params.duration;
+        let max_deadline = deadline + params.max_extension;
         client.start(
             &seller,
             &token_addr,
@@ -372,9 +470,12 @@ proptest! {
             &deadline,
             &params.reserve_price,
             &params.extension_window,
-            &(deadline + params.max_extension),
+            &max_deadline,
             &params.grace,
             &params.fee,
+            &None,
+            &None,
+            &None,
         );
 
         let mut model = Model::new(params.clone(), start_ledger, deadline);
@@ -383,7 +484,7 @@ proptest! {
         for action in actions {
             match action {
                 Action::Start => {
-                    let got = outcome(client.try_start(
+                    let got = client.try_start(
                         &seller,
                         &token_addr,
                         &params.start_price,
@@ -391,33 +492,32 @@ proptest! {
                         &deadline,
                         &params.reserve_price,
                         &params.extension_window,
-                        &(deadline + params.max_extension),
+                        &max_deadline,
                         &params.grace,
                         &params.fee,
-                    ));
-                    prop_assert_eq!(got, Err(code(AuctionError::AlreadyInitialized)));
+                        &None,
+                        &None,
+                        &None,
+                    );
+                    check_outcome(got, Expect::Err(AuctionError::AlreadyInitialized), "restart")?;
                 }
                 Action::Bid { bidder, raise } => {
                     let amount = model.min_required() + raise;
-                    let expected = model.bid(bidder, amount).map_err(code);
-                    let got = outcome(client.try_bid(&bidders[bidder], &amount));
-                    prop_assert_eq!(got, expected, "bid {} by bidder {}", amount, bidder);
+                    let expected = model.bid(bidder, amount);
+                    let got = client.try_bid(&bidders[bidder], &amount);
+                    check_outcome(got, expected, &std::format!("bid {amount} by {bidder}"))?;
                 }
                 Action::LowBid { bidder } => {
                     let amount = model.min_required() - 1;
-                    let expected = model.bid(bidder, amount).map_err(code);
-                    prop_assert!(expected.is_err());
-                    let got = outcome(client.try_bid(&bidders[bidder], &amount));
-                    prop_assert_eq!(got, expected, "low bid {} by bidder {}", amount, bidder);
+                    let expected = model.bid(bidder, amount);
+                    prop_assert!(matches!(expected, Expect::Err(_)));
+                    let got = client.try_bid(&bidders[bidder], &amount);
+                    check_outcome(got, expected, &std::format!("low bid {amount} by {bidder}"))?;
                 }
                 Action::Withdraw { bidder } => {
-                    let before = token.balance(&bidders[bidder]);
                     let expected = model.withdraw(bidder);
-                    let got = outcome(client.try_withdraw(&bidders[bidder]));
-                    prop_assert_eq!(got, expected.map(|_| ()).map_err(code));
-                    // Refund accessibility: exactly the owed refund is paid out.
-                    let paid = token.balance(&bidders[bidder]) - before;
-                    prop_assert_eq!(paid, expected.unwrap_or(0));
+                    let got = client.try_withdraw(&bidders[bidder]);
+                    check_outcome(got, expected, &std::format!("withdraw by {bidder}"))?;
                 }
                 Action::Extend { ledgers } => {
                     model.ledger += ledgers;
@@ -425,45 +525,57 @@ proptest! {
                     env.ledger().with_mut(|l| l.sequence_number = ledger);
                 }
                 Action::Cancel => {
-                    let expected = model.cancel().map_err(code);
-                    let got = outcome(client.try_cancel(&seller));
-                    prop_assert_eq!(got, expected);
+                    let expected = model.cancel();
+                    check_outcome(client.try_cancel(&seller), expected, "cancel")?;
                 }
                 Action::End => {
-                    let expected = model.end().map_err(code);
-                    let got = outcome(client.try_end());
-                    prop_assert_eq!(got, expected);
+                    let expected = model.end();
+                    check_outcome(client.try_end(), expected, "end")?;
+                }
+                Action::Freeze { bidder } => {
+                    model.frozen[bidder] = true;
+                    sac_client.set_authorized(&bidders[bidder], &false);
+                }
+                Action::Unfreeze { bidder } => {
+                    model.frozen[bidder] = false;
+                    sac_client.set_authorized(&bidders[bidder], &true);
                 }
             }
             check_invariants(&client, &token, &seller, &bidders, &model, total_minted)?;
         }
 
         // Drive the auction to completion and let every participant claim.
+        for (i, bidder) in bidders.iter().enumerate() {
+            model.frozen[i] = false;
+            sac_client.set_authorized(bidder, &true);
+        }
         if !model.settled && !model.cancelled {
             model.ledger = model.ledger.max(model.deadline + 1);
             let ledger = model.ledger;
             env.ledger().with_mut(|l| l.sequence_number = ledger);
-            let expected = model.end().map_err(code);
-            prop_assert_eq!(outcome(client.try_end()), expected);
-            prop_assert!(expected.is_ok());
+            let expected = model.end();
+            prop_assert_eq!(expected, Expect::Ok);
+            check_outcome(client.try_end(), expected, "final end")?;
         }
         for (i, bidder) in bidders.iter().enumerate() {
             if model.pending[i] > 0 {
                 let before = token.balance(bidder);
-                let owed = model.withdraw(i).unwrap();
+                let owed = model.pending[i];
+                prop_assert_eq!(model.withdraw(i), Expect::Ok);
                 client.withdraw(bidder);
                 prop_assert_eq!(token.balance(bidder) - before, owed);
             }
         }
         check_invariants(&client, &token, &seller, &bidders, &model, total_minted)?;
 
-        // Zero trapped funds.
+        // (4) Zero trapped funds.
         prop_assert_eq!(model.liabilities(), 0);
         prop_assert_eq!(token.balance(&client.address), 0, "funds trapped in contract");
     }
 
-    /// Property: Total funds withdrawn by bidders can never exceed total funds deposited via bids
-    /// Closes #961 – auction bid/refund accounting invariant
+    /// Property: tokens are conserved across bidders, seller and contract,
+    /// and nothing remains in the contract after settlement and withdrawals.
+    /// Closes #961 – auction bid/refund accounting invariant.
     #[test]
     fn prop_auction_total_out_never_exceeds_total_in(
         bids in proptest::collection::vec(100i128..=10_000i128, 1..=10),
@@ -473,64 +585,30 @@ proptest! {
         env.ledger().with_mut(|l| l.sequence_number = 100);
 
         let (client, seller, token_addr, auction_addr) = setup_auction(&env, 50i128, 10i128);
+        let token = TokenClient::new(&env, &token_addr);
 
         let mut bidders = vec![];
-        let mut total_deposited = 0i128;
-
-        // Place bids
+        let mut total_minted = 0i128;
         for bid_amount in bids {
             let bidder = Address::generate(&env);
             StellarAssetClient::new(&env, &token_addr).mint(&bidder, &bid_amount);
-
-            let result = client.try_bid(&bidder, &bid_amount);
-            if result.is_ok() {
-                total_deposited += bid_amount;
-                bidders.push(bidder);
-            }
+            total_minted += bid_amount;
+            let _ = client.try_bid(&bidder, &bid_amount);
+            bidders.push(bidder);
         }
 
-        // Withdraw all pending refunds
-        let mut total_withdrawn = 0i128;
-        for bidder in &bidders {
-            let pending = client.get_pending(bidder);
-            if pending > 0 {
-                let balance_before = TokenClient::new(&env, &token_addr).balance(bidder);
-                let withdraw_result = client.try_withdraw(bidder);
-                if withdraw_result.is_ok() {
-                    let balance_after = TokenClient::new(&env, &token_addr).balance(bidder);
-                    total_withdrawn += balance_after - balance_before;
-                }
-            }
-        }
-
-        // End auction and withdraw winner
         env.ledger().with_mut(|l| l.sequence_number += 1001);
-        let _ = client.try_end();
-
-        // Check final balances
+        client.end();
         for bidder in &bidders {
-            let pending = client.get_pending(bidder);
-            if pending > 0 {
-                let balance_before = TokenClient::new(&env, &token_addr).balance(bidder);
-                let _ = client.try_withdraw(bidder);
-                let balance_after = TokenClient::new(&env, &token_addr).balance(bidder);
-                total_withdrawn += balance_after - balance_before;
+            if client.get_pending(bidder) > 0 {
+                client.withdraw(bidder);
             }
         }
 
-        // Invariant: total withdrawn <= total deposited
-        prop_assert!(total_withdrawn <= total_deposited,
-            "Refunds exceeded deposits: deposited={}, withdrawn={}",
-            total_deposited, total_withdrawn);
-
-        // Invariant: contract balance + total_withdrawn + seller_payout = total_deposited
-        let contract_balance = soroban_sdk::token::Client::new(&env, &token_addr).balance(&auction_addr);
-        let seller_payout = soroban_sdk::token::Client::new(&env, &token_addr).balance(&seller);
-        prop_assert_eq!(contract_balance + total_withdrawn + seller_payout, total_deposited,
-        // Invariant: contract balance + total_withdrawn = total_deposited
-        let contract_balance = TokenClient::new(&env, &token_addr).balance(&auction_addr);
-        prop_assert_eq!(contract_balance + total_withdrawn, total_deposited,
-            "Balance accounting mismatch");
+        let held: i128 = bidders.iter().map(|b| token.balance(b)).sum();
+        prop_assert_eq!(held + token.balance(&seller) + token.balance(&auction_addr), total_minted);
+        prop_assert_eq!(token.balance(&auction_addr), 0, "funds trapped in contract");
+        prop_assert!(token.balance(&seller) <= total_minted);
     }
 
     /// Property: Pending refunds never go negative
@@ -554,7 +632,6 @@ proptest! {
             }
         }
 
-        // Check all pending amounts are non-negative
         for bidder in &bidders {
             let pending = client.get_pending(bidder);
             prop_assert!(pending >= 0, "Negative pending refund detected: {}", pending);
@@ -585,7 +662,7 @@ proptest! {
                 prop_assert!(info.highest_bid >= prev_highest,
                     "Highest bid decreased: {} -> {}", prev_highest, info.highest_bid);
                 prev_highest = info.highest_bid;
-                current_bid = info.highest_bid + increment;
+                current_bid = next_min_bid(info.highest_bid, 10) + increment;
             }
         }
     }
@@ -603,15 +680,13 @@ proptest! {
 
         let seller = Address::generate(&env);
         let bidder = Address::generate(&env);
-        let sac_admin = Address::generate(&env);
-        let sac = env.register_stellar_asset_contract_v2(sac_admin);
+        let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
         let token_addr = sac.address();
 
-        let auction_addr = env.register_contract(None, AuctionContract);
-        let client = AuctionContractClient::new(&env, &auction_addr);
+        let client = AuctionContractClient::new(&env, &env.register(AuctionContract, ()));
 
         let deadline = env.ledger().sequence() + 100;
-        let result = client.try_start(
+        client.start(
             &seller,
             &token_addr,
             &start_price,
@@ -624,32 +699,29 @@ proptest! {
             &0,
             &None,
             &None,
+            &None,
         );
-
-        if result.is_err() {
-            return Ok(());
-        }
 
         if bid_amount >= start_price {
             StellarAssetClient::new(&env, &token_addr).mint(&bidder, &bid_amount);
-            let _ = client.try_bid(&bidder, &bid_amount);
+            client.bid(&bidder, &bid_amount);
         }
 
-        // End auction
         env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
-        let _ = client.try_end();
+        client.end();
 
-        let seller_balance = TokenClient::new(&env, &token_addr).balance(&seller);
-
+        let token = TokenClient::new(&env, &token_addr);
         if bid_amount >= reserve_price && bid_amount >= start_price {
-            // Reserve met: seller should receive funds
-            prop_assert!(seller_balance > 0 || bid_amount == 0,
+            prop_assert_eq!(token.balance(&seller), bid_amount,
                 "Seller didn't receive payment when reserve was met");
         } else {
-            // Reserve not met: seller should receive nothing
-            prop_assert_eq!(seller_balance, 0,
+            prop_assert_eq!(token.balance(&seller), 0,
                 "Seller received payment when reserve was not met");
+            if bid_amount >= start_price {
+                prop_assert_eq!(token.balance(&bidder), bid_amount, "bidder not refunded");
+            }
         }
+        prop_assert_eq!(token.balance(&client.address), 0);
     }
 }
 
@@ -736,8 +808,9 @@ proptest! {
         prop_assert_eq!(client.get_info().highest_bid, start_price);
     }
 
-    /// Issue #1070: queueing a refund onto a pending balance near `i128::MAX`
-    /// returns `AuctionError::Overflow` exactly when the sum would overflow.
+    /// Issue #1070: when the instant outbid refund fails and falls back to the
+    /// pending balance, crediting a balance near `i128::MAX` returns
+    /// `AuctionError::Overflow` exactly when the sum would overflow.
     #[test]
     fn prop_pending_refund_near_i128_max(existing in (i128::MAX - 2_000)..=i128::MAX) {
         let env = Env::default();
@@ -745,12 +818,15 @@ proptest! {
         env.ledger().with_mut(|l| l.sequence_number = 100);
 
         let (client, _seller, token_addr, auction_addr) = setup_auction(&env, 1_000, 100);
+        let sac = StellarAssetClient::new(&env, &token_addr);
         let b1 = Address::generate(&env);
         let b2 = Address::generate(&env);
-        StellarAssetClient::new(&env, &token_addr).mint(&b1, &1_000);
-        StellarAssetClient::new(&env, &token_addr).mint(&b2, &1_100);
+        sac.mint(&b1, &1_000);
+        sac.mint(&b2, &1_100);
         client.bid(&b1, &1_000);
 
+        // b1 can no longer receive, so the outbid refund is queued instead.
+        sac.set_authorized(&b1, &false);
         env.as_contract(&auction_addr, || {
             env.storage()
                 .persistent()
@@ -778,7 +854,7 @@ proptest! {
         env.ledger().with_mut(|l| l.sequence_number = 100);
 
         let (client, _seller, token_addr, auction_addr) = setup_auction(&env, 100, 10);
-        let token = soroban_sdk::token::Client::new(&env, &token_addr);
+        let token = TokenClient::new(&env, &token_addr);
         let bidders = [Address::generate(&env), Address::generate(&env)];
         for bidder in &bidders {
             StellarAssetClient::new(&env, &token_addr).mint(bidder, &1_000_000);
@@ -793,7 +869,7 @@ proptest! {
             } else {
                 client.bid(bidder, &amount);
             }
-            next_min = amount + 10;
+            next_min = next_min_bid(amount, 10);
 
             let owed = amount + client.get_pending(&bidders[0]) + client.get_pending(&bidders[1]);
             prop_assert_eq!(token.balance(&auction_addr), owed);

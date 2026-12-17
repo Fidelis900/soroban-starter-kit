@@ -68,9 +68,7 @@ const RATE_LIMIT_NAMESPACE: u32 = 1;
 pub const SIX_MONTHS_IN_LEDGERS: u32 = 3_110_400;
 
 fn bump_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+    soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 /// Current campaign epoch (0 before the first governance root update).

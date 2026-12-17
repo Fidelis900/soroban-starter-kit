@@ -69,6 +69,22 @@ pub struct DutchConfig {
     pub duration_ledgers: u32,
 }
 
+/// Seller-cancellation policy configured at `start` (issue #1072).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancellationPolicy {
+    /// Ledgers after `start` during which the seller may cancel even though
+    /// bids exist (0 = disabled).
+    pub grace_ledgers: u32,
+    /// Compensation the seller pays the top bidder, on top of the bid refund,
+    /// when cancelling inside the grace window.
+    pub compensation_fee: i128,
+    /// Last ledger (inclusive) of the grace window.
+    pub grace_end_ledger: u32,
+    /// Whether a grace-window cancellation is possible at the current ledger.
+    pub grace_window_open: bool,
+}
+
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct AuctionInfo {

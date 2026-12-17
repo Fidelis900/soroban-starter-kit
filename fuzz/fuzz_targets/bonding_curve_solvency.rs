@@ -33,6 +33,19 @@
 //!    on the bonding curve; any such attempt must return an error.
 //! 6. **Graduation lock**: once the curve graduates, all subsequent buy
 //!    attempts must fail with `CurveGraduated`.
+//! 7. **Reserve floor**: the reserve must never drop below the configured
+//!    virtual reserve floor, and a sell can never drive it below that floor.
+//! 8. **Spot price monotonicity**: the spot price must remain positive and
+//!    non-decreasing in supply (the curve is convex).
+//!
+//! # Running the target
+//!
+//! This target is intended to be run for **20 minutes** continuously with
+//! **zero invariant failures**:
+//!
+//! ```text
+//! cargo +nightly fuzz run bonding_curve_solvency -- -max_total_time=1200
+//! ```
 //!
 //! # Input encoding
 //!
@@ -63,6 +76,10 @@ const MINT_PER_TRADER: i128 = 10_000_000;
 
 /// Maximum amount per operation (keeps costs manageable without hitting overflow).
 const MAX_AMOUNT: i128 = 1_000;
+
+/// Virtual reserve floor: the curve's reserve must never fall below this value.
+/// With `base_price = 1` and `PRICE_SCALE = 1`, the floor is the base price.
+const VIRTUAL_RESERVE_FLOOR: i128 = 1;
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 5 {
@@ -127,6 +144,12 @@ fuzz_target!(|data: &[u8]| {
         assert!(reserve >= 0, "{label}: reserve went negative: {reserve}");
         assert!(supply >= 0, "{label}: supply went negative: {supply}");
 
+        // Reserve floor: the reserve must never drop below the configured floor.
+        assert!(
+            reserve >= VIRTUAL_RESERVE_FLOOR,
+            "{label}: reserve ({reserve}) fell below virtual reserve floor ({VIRTUAL_RESERVE_FLOOR})"
+        );
+
         // Token conservation: all tokens must still exist somewhere.
         let contract_balance = tok.balance(&contract_addr);
         let trader_total: i128 = traders.iter().map(|t| tok.balance(t)).sum();
@@ -143,6 +166,26 @@ fuzz_target!(|data: &[u8]| {
             contract_balance, reserve,
             "{label}: contract balance ({contract_balance}) != reserve ({reserve})"
         );
+
+        // The contract's token balance must always cover the reserve accounting.
+        assert!(
+            contract_balance >= reserve,
+            "{label}: contract balance ({contract_balance}) does not cover reserve ({reserve})"
+        );
+
+        // Spot price must remain positive and non-decreasing in supply.
+        if supply > 0 {
+            let spot_price = client.get_buy_price(&1i128);
+            assert!(
+                spot_price > 0,
+                "{label}: spot price must be positive, got {spot_price}"
+            );
+            let next_price = client.get_buy_price(&2i128);
+            assert!(
+                next_price >= spot_price,
+                "{label}: spot price must be non-decreasing in supply: {spot_price} -> {next_price}"
+            );
+        }
     };
 
     // ── Operation loop ─────────────────────────────────────────────────────
@@ -191,6 +234,12 @@ fuzz_target!(|data: &[u8]| {
                         "sell of {amount} succeeded but actor only owns {curve_balance} curve tokens"
                     );
                 }
+                // A sell must never drive the reserve below the configured floor.
+                assert!(
+                    client.get_reserve() >= VIRTUAL_RESERVE_FLOOR,
+                    "sell drove reserve ({}) below virtual reserve floor ({VIRTUAL_RESERVE_FLOOR})",
+                    client.get_reserve()
+                );
                 assert_solvency("after sell");
             }
 
@@ -228,11 +277,12 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    // After selling everything the reserve should be >= 0 (it may be slightly
-    // positive due to curve rounding — that is acceptable).
+    // After selling everything the reserve should be >= the virtual reserve
+    // floor (it may be slightly positive due to curve rounding — that is
+    // acceptable).
     let final_reserve = client.get_reserve();
     assert!(
-        final_reserve >= 0,
-        "reserve went negative after full sell-down: {final_reserve}"
+        final_reserve >= VIRTUAL_RESERVE_FLOOR,
+        "reserve ({final_reserve}) fell below virtual reserve floor ({VIRTUAL_RESERVE_FLOOR}) after full sell-down"
     );
 });
