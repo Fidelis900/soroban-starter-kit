@@ -156,3 +156,10 @@ pub fn sigmoid_configured(env: &Env, midpoint: i128, steepness: u32) {
         (midpoint, steepness),
     );
 }
+
+/// Emitted when the protocol treasury address is updated.
+/// `old` is the previous treasury and `new` is the replacement.
+pub fn treasury_updated(env: &Env, old: &Address, new: &Address) {
+    env.events()
+        .publish((Symbol::new(env, "treasury_updated"),), (old.clone(), new.clone()));
+}

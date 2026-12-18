@@ -18,13 +18,11 @@ mod storage;
 mod prop_test;
 
 pub use errors::BondingCurveError;
-pub use storage::{CurveState, DataKey, PRICE_SCALE};
+pub use storage::{BuyQuote, CurveState, DataKey, PRICE_SCALE};
 use storage::{BPS_DENOMINATOR, MAX_FEE_BPS, MIN_CONNECTOR_WEIGHT_BPS};
 
 use soroban_common::math::{FixedPoint, FixedPointError, apply_bps_fee};
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, extend_ttl_instance};
-use storage::{BUY_COOLDOWN_LEDGERS, MAX_BUYS_PER_LEDGER};
-```
 use storage::{BUY_COOLDOWN_LEDGERS, MAX_BUYS_PER_LEDGER};
 
 /// Default virtual reserve floor used when no explicit floor has been configured.
@@ -70,7 +68,7 @@ impl BondingCurveContract {
             return Err(BondingCurveError::InvalidConfiguration);
         }
         if fee_bps > MAX_FEE_BPS {
-            return Err(BondingCurveError::InvalidConfiguration);
+            return Err(BondingCurveError::InvalidFee);
         }
         if let Some(cap) = graduation_supply_cap {
             if cap <= 0 {
@@ -99,6 +97,10 @@ impl BondingCurveContract {
     }
 
     /// Updates the protocol fee applied to each trade (in basis points).
+    ///
+    /// `fee_bps` must not exceed 10_000 (100%); larger values are rejected
+    /// with [`BondingCurveError::InvalidFee`] and the stored fee is left
+    /// unchanged (#1590). Exactly 10_000 is accepted.
     pub fn set_fee_bps(env: Env, admin: Address, fee_bps: u32) -> Result<(), BondingCurveError> {
         let stored_admin: Address = env
             .storage()
@@ -110,7 +112,7 @@ impl BondingCurveContract {
         }
         admin.require_auth();
         if fee_bps > MAX_FEE_BPS {
-            return Err(BondingCurveError::InvalidConfiguration);
+            return Err(BondingCurveError::InvalidFee);
         }
         env.storage().instance().set(&DataKey::FeeBps, &fee_bps);
         bump(&env);
@@ -128,7 +130,13 @@ impl BondingCurveContract {
             return Err(BondingCurveError::Unauthorized);
         }
         admin.require_auth();
+        let old_treasury: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Treasury)
+            .ok_or(BondingCurveError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
+        events::treasury_updated(&env, &old_treasury, &treasury);
         bump(&env);
         Ok(())
     }
@@ -505,6 +513,72 @@ impl BondingCurveContract {
     /// Returns the last computed spot price.
     pub fn get_price(env: Env) -> i128 {
         env.storage().instance().get(&DataKey::Price).unwrap_or(0i128)
+    }
+
+    /// Previews a prospective buy of `amount` curve tokens (#1589).
+    ///
+    /// Returns the tokens the buyer would receive, the gross payment-token
+    /// `cost`, the protocol `fee` deducted from that cost, and the
+    /// `reserve_credit` (`cost - fee`) that `buy` would credit to the
+    /// reserve. The quote is computed with the same pricing and fee helpers
+    /// as `buy`, so — absent any intervening trade or configuration change —
+    /// it matches the next real `buy` for the same amount. No storage is
+    /// written. Buyer-specific buy checks (per-ledger rate limit, cooldown,
+    /// max-buy cap, surge circuit breaker, and the caller's `max_cost`
+    /// bound) are not applied, as they do not affect the quoted amounts.
+    ///
+    /// # Errors
+    /// - [`BondingCurveError::NotInitialized`] if the contract is not set up.
+    /// - [`BondingCurveError::CurveGraduated`] if the curve has graduated.
+    /// - [`BondingCurveError::InvalidAmount`] if `amount <= 0` or the fee
+    ///   would consume the entire cost.
+    pub fn get_buy_quote(env: Env, amount: i128) -> Result<BuyQuote, BondingCurveError> {
+        if !env.storage().instance().has(&DataKey::Admin) {
+            return Err(BondingCurveError::NotInitialized);
+        }
+
+        let state: CurveState = env
+            .storage()
+            .instance()
+            .get(&DataKey::CurveState)
+            .unwrap_or(CurveState::Active);
+        if state == CurveState::Graduated {
+            return Err(BondingCurveError::CurveGraduated);
+        }
+
+        if amount <= 0 {
+            return Err(BondingCurveError::InvalidAmount);
+        }
+
+        let reserve: i128 = env.storage().instance().get(&DataKey::Reserve).unwrap_or(0i128);
+        let supply: i128 = env.storage().instance().get(&DataKey::Supply).unwrap_or(0i128);
+        let slope: i128 = env.storage().instance().get(&DataKey::Slope).unwrap_or(0i128);
+        let base_price: i128 = env.storage().instance().get(&DataKey::BasePrice).unwrap_or(1i128);
+        let connector_weight_bps: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ConnectorWeightBps)
+            .unwrap_or(10_000u32);
+        let fee_bps: u32 = env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0u32);
+        let floor: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::VirtualReserveFloor)
+            .unwrap_or(DEFAULT_VIRTUAL_RESERVE_FLOOR);
+
+        let cost = buy_cost(reserve, supply, amount, base_price, slope, connector_weight_bps, floor)?;
+        let fee = apply_bps_fee(cost, fee_bps)?;
+        let reserve_credit = cost.checked_sub(fee).ok_or(BondingCurveError::Overflow)?;
+        if reserve_credit <= 0 {
+            return Err(BondingCurveError::InvalidAmount);
+        }
+
+        Ok(BuyQuote {
+            tokens_out: amount,
+            cost,
+            fee,
+            reserve_credit,
+        })
     }
 
     /// Returns the contract's balance of the payment token.

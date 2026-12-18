@@ -85,6 +85,9 @@ pub enum DataKey {
     /// Ledger timestamp (`u64`, seconds) before which no funds may be released
     /// to the seller. Absent means no lockup is enforced.
     LockupDeadline,
+    /// Details of the currently active dispute (`DisputeDetails`). Present only
+    /// while a dispute is open; removed once the dispute is resolved.
+    DisputeDetails,
 }
 
 /// Lifecycle states of an escrow.
@@ -362,6 +365,7 @@ mod discriminant_tests {
             DataKey::ArbiterFeeBps => 25,
             DataKey::DisputeApprovals => 26,
             DataKey::LockupDeadline => 27,
+            DataKey::DisputeDetails => 28,
         }
     }
 
@@ -399,6 +403,7 @@ mod discriminant_tests {
         assert_eq!(escrow_data_key_index(&DataKey::ArbiterFeeBps), 25);
         assert_eq!(escrow_data_key_index(&DataKey::DisputeApprovals), 26);
         assert_eq!(escrow_data_key_index(&DataKey::LockupDeadline), 27);
+        assert_eq!(escrow_data_key_index(&DataKey::DisputeDetails), 28);
     }
 }
 
@@ -535,4 +540,24 @@ impl StagedMilestone {
             MilestoneStatus::Released | MilestoneStatus::Refunded
         )
     }
+}
+
+// ─── Dispute details (#1613) ─────────────────────────────────────────────────
+
+/// Snapshot of the currently active dispute, returned by
+/// [`EscrowContract::get_dispute`](crate::EscrowContract::get_dispute).
+///
+/// Stored under [`DataKey::DisputeDetails`] while a dispute is open and removed
+/// once the dispute has been resolved.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisputeDetails {
+    /// Address of the party that raised the dispute.
+    pub disputer: Address,
+    /// Numeric reason code describing why the dispute was raised.
+    pub reason_code: u32,
+    /// Set of arbiters assigned to resolve this dispute.
+    pub arbiters: soroban_sdk::Vec<Address>,
+    /// Ledger sequence number by which the dispute must be resolved.
+    pub deadline: u32,
 }

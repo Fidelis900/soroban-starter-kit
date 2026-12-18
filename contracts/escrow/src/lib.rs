@@ -21,7 +21,8 @@ mod storage;
 
 pub use errors::EscrowError;
 pub use storage::{
-    DataKey, EscrowInfo, EscrowState, Milestone, MilestoneStage, MilestoneStatus, StagedMilestone,
+    DataKey, DisputeDetails, EscrowInfo, EscrowState, Milestone, MilestoneStage, MilestoneStatus,
+    StagedMilestone,
 };
 
 #[cfg(feature = "pausable")]
@@ -196,6 +197,16 @@ mod contract {
 
         pub fn claim_dispute_timeout(env: Env) -> Result<(), EscrowError> {
             dispute::claim_dispute_timeout(env)
+        }
+
+        /// Return the details of the active dispute, or `None` if no dispute
+        /// is currently open.
+        ///
+        /// The returned [`DisputeDetails`] contains the disputer, the reason
+        /// code, the arbiter set, and the dispute deadline.
+        #[must_use]
+        pub fn get_dispute(env: Env) -> Option<DisputeDetails> {
+            dispute::get_dispute(env)
         }
 
         pub fn cancel(env: Env) -> Result<(), EscrowError> {

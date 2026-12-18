@@ -103,7 +103,7 @@ mod storage;
 pub use errors::DaoError;
 pub use storage::{
     ChoiceTally, DataKey, DelegateKey, LockedTokensKey, Proposal, ProposalKey, ProposalPage,
-    ProposalState, ProposalTier, VoteKey, VoteSnapshotKey, VotingType,
+    ProposalState, ProposalTier, VoteKey, VoteReceipt, VoteSnapshotKey, VotingType,
 };
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, paginate};
@@ -168,6 +168,8 @@ mod contract {
     const DEFAULT_QUORUM_EMA_WINDOW: u32 = 10;
     /// Basis points denominator.
     const BPS_DENOMINATOR: u32 = 10_000;
+    /// Maximum valid quorum value in basis points (100%).
+    const MAX_QUORUM_BPS: u32 = 10_000;
 
     #[contract]
     pub struct DaoContract;
@@ -500,21 +502,12 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             let vote_key = VoteKey {
                 proposal_id,
@@ -593,6 +586,16 @@ mod contract {
                 .set(&ProposalKey::Proposal(proposal_id), &proposal);
             env.storage().persistent().set(&vote_key, &weight);
 
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: if support { 1 } else { 0 },
+                    weight,
+                },
+            );
+
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             bump_persistent(&env, &vote_key);
             events::voted(&env, &voter, proposal_id, support, weight);
@@ -626,21 +629,12 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             // Validate the choice exists on this proposal.
             let mut found = false;
@@ -736,6 +730,23 @@ mod contract {
             // Also record the vote to prevent double-voting.
             env.storage().persistent().set(&vote_key, &weight);
             bump_persistent(&env, &vote_key);
+
+            // Persist the receipt so the voter can confirm how their weight
+            // was counted (issue #1607).
+            let choice_index = proposal
+                .choices
+                .iter()
+                .position(|c| c == choice)
+                .map_or(0, |i| i as u32);
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: choice_index,
+                    weight,
+                },
+            );
 
             // Keep the proposal's aggregate tally in sync so quorum checks work.
             proposal.yes_votes = proposal
@@ -884,11 +895,7 @@ mod contract {
             Self::require_initialized(&env)?;
             delegator.require_auth();
 
-            let proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -944,21 +951,12 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             let vote_key = VoteKey {
                 proposal_id,
@@ -1061,6 +1059,18 @@ mod contract {
                 .set(&ProposalKey::Proposal(proposal_id), &proposal);
             env.storage().persistent().set(&vote_key, &weight);
 
+            // Receipt records the effective weight including delegated weight
+            // at vote time (issue #1607).
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: if support { 1 } else { 0 },
+                    weight,
+                },
+            );
+
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             bump_persistent(&env, &vote_key);
             events::voted(&env, &voter, proposal_id, support, weight);
@@ -1085,11 +1095,7 @@ mod contract {
         ) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             // Tokens can only be retrieved once voting has closed.
             if env.ledger().sequence() <= proposal.deadline {
@@ -1150,11 +1156,7 @@ mod contract {
         pub fn queue_proposal(env: Env, proposal_id: u32) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -1275,11 +1277,7 @@ mod contract {
         pub fn execute_proposal(env: Env, proposal_id: u32) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1401,11 +1399,7 @@ mod contract {
             }
             guardian.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1447,11 +1441,7 @@ mod contract {
                 .ok_or(DaoError::NotInitialized)?;
             admin.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1488,11 +1478,7 @@ mod contract {
                 .ok_or(DaoError::NotInitialized)?;
             admin.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -1512,6 +1498,23 @@ mod contract {
             events::proposal_cancelled(&env, &admin, proposal_id);
 
             Ok(())
+        }
+
+        /// Return the recorded vote receipt for `voter` on `proposal_id`
+        /// (issue #1607).
+        ///
+        /// Returns `None` if the voter has not voted on the proposal. The
+        /// receipt records the choice and the effective voting weight
+        /// (including any delegated weight) as counted at vote time.
+        #[must_use]
+        pub fn get_vote_receipt(
+            env: Env,
+            proposal_id: u32,
+            voter: Address,
+        ) -> Option<VoteReceipt> {
+            env.storage()
+                .persistent()
+                .get(&ProposalKey::VoteReceipt(proposal_id, voter))
         }
 
         /// Cancel a proposal as its original proposer before voting opens (#1321).
@@ -1535,11 +1538,7 @@ mod contract {
             Self::require_initialized(&env)?;
             proposer.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.proposer != proposer {
                 return Err(DaoError::NotProposer);
@@ -1646,7 +1645,7 @@ mod contract {
             non_circulating: Vec<Address>,
         ) -> Result<(), DaoError> {
             Self::require_admin(&env, &admin)?;
-            if quorum_bps > BPS_DENOMINATOR {
+            if quorum_bps > MAX_QUORUM_BPS {
                 return Err(DaoError::InvalidQuorumBps);
             }
             if non_circulating.len() > MAX_NON_CIRCULATING_HOLDERS {
@@ -1658,6 +1657,11 @@ mod contract {
             env.storage()
                 .instance()
                 .set(&DataKey::NonCirculatingHolders, &non_circulating);
+            // Keep the adaptive-quorum EMA in sync so `current_quorum_bps`
+            // reflects the newly configured value.
+            env.storage()
+                .instance()
+                .set(&DataKey::QuorumEmaBps, &quorum_bps);
             bump_instance(&env);
             events::dynamic_quorum_set(&env, &admin, quorum_bps, non_circulating.len());
             Ok(())
@@ -1762,11 +1766,7 @@ mod contract {
             }
             council.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active
                 && proposal.state != ProposalState::Queued
@@ -1831,11 +1831,7 @@ mod contract {
             Self::require_initialized(&env)?;
             proposer.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             // Only the original proposer may use this entry point.
             if proposal.proposer != proposer {
@@ -1858,6 +1854,7 @@ mod contract {
 
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             events::proposal_proposer_cancelled(&env, &proposer, proposal_id);
+            events::proposal_cancelled(&env, &proposer, proposal_id);
 
             Ok(())
         }
@@ -1865,10 +1862,7 @@ mod contract {
         /// Return a proposal by ID.
         #[must_use]
         pub fn get_proposal(env: Env, proposal_id: u32) -> Result<Proposal, DaoError> {
-            env.storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)
+            Self::load_proposal(&env, proposal_id)
         }
 
         /// Return total number of proposals created.
@@ -1954,6 +1948,15 @@ mod contract {
             }
         }
 
+        /// Load a proposal by ID, returning [`DaoError::ProposalNotFound`] when
+        /// it does not exist.
+        fn load_proposal(env: &Env, proposal_id: u32) -> Result<Proposal, DaoError> {
+            env.storage()
+                .persistent()
+                .get(&ProposalKey::Proposal(proposal_id))
+                .ok_or(DaoError::ProposalNotFound)
+        }
+
         /// Verify `admin` is the stored admin and has authorized the call.
         fn require_admin(env: &Env, admin: &Address) -> Result<(), DaoError> {
             Self::require_initialized(env)?;
@@ -2014,6 +2017,31 @@ mod contract {
                 return Err(DaoError::NotInitialized);
             }
             Ok(())
+        }
+
+        /// Shared voting-window check used by all vote entry points
+        /// (issue #1608). Rejects votes before voting starts and after the
+        /// proposal deadline with the existing errors.
+        fn require_voting_open(env: &Env, proposal: &Proposal) -> Result<(), DaoError> {
+            if env.ledger().sequence() < proposal.voting_start {
+                return Err(DaoError::VotingNotStarted);
+            }
+            if env.ledger().sequence() > proposal.deadline {
+                return Err(DaoError::VotingClosed);
+            }
+            Ok(())
+        }
+
+        /// Persist a vote receipt for `voter` on `proposal_id` (issue #1607).
+        fn record_vote_receipt(
+            env: &Env,
+            proposal_id: u32,
+            voter: &Address,
+            receipt: VoteReceipt,
+        ) {
+            let key = ProposalKey::VoteReceipt(proposal_id, voter.clone());
+            env.storage().persistent().set(&key, &receipt);
+            bump_persistent(env, &key);
         }
 
         /// Transfer `proposal.bond_amount` from the DAO contract to the admin

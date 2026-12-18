@@ -79,6 +79,9 @@ pub enum DataKey {
     WhitelistSlot(Address),
     /// Counter tracking the next free slot index to assign.
     WhitelistNextSlot,
+    // ── voter count (#1583) ──────────────────────────────────────────────────
+    /// Number of currently registered voters.
+    VoterCount,
 }
 
 /// A single instant-runoff elimination round result.

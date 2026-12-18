@@ -32,13 +32,14 @@ pub fn vote_committed(env: &Env, voter: &Address, commitment: &BytesN<32>) {
     );
 }
 
-/// Emitted by `reveal_vote` (#1125).
+/// Emitted by `reveal_vote` (#1125, #1585).
 /// Published only after the commitment is verified against the revealed
-/// `(choice, salt)` preimage.
+/// `(choice, salt)` preimage; carries the voter, choice, and reveal phase.
+/// Failed reveals panic before this is called, so they emit nothing.
 pub fn vote_revealed(env: &Env, voter: &Address, choice: u32) {
     env.events().publish(
         (Symbol::new(env, "vote_revealed"),),
-        (voter.clone(), choice),
+        (voter.clone(), choice, Symbol::new(env, "reveal")),
     );
 }
 
@@ -49,13 +50,14 @@ pub fn blinded_committed(env: &Env, commitment: &BytesN<32>) {
         .publish((Symbol::new(env, "blinded_committed"),), commitment.clone());
 }
 
-/// Emitted by `reveal_vote_blinded` (#1331).
-/// Publishes the revealed choice against its commitment hash without a voter
-/// address, preserving reveal anonymity.
+/// Emitted by `reveal_vote_blinded` (#1331, #1585).
+/// Publishes the revealed choice and reveal phase against its commitment
+/// hash without a voter address, preserving reveal anonymity.  Failed
+/// reveals panic before this is called, so they emit nothing.
 pub fn vote_revealed_blinded(env: &Env, commitment: &BytesN<32>, choice: u32) {
     env.events().publish(
         (Symbol::new(env, "vote_revealed_blinded"),),
-        (commitment.clone(), choice),
+        (commitment.clone(), choice, Symbol::new(env, "reveal")),
     );
 }
 
