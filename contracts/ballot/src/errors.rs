@@ -25,6 +25,8 @@ pub enum BallotError {
     NotWhitelisted = 16,
     /// Token balance is zero; quadratic weight cannot be computed (#1498).
     ZeroTokenBalance = 17,
+    /// Voter address is already registered (#1584).
+    AlreadyRegistered = 18,
 }
 
 impl core::fmt::Display for BallotError {
@@ -47,6 +49,7 @@ impl core::fmt::Display for BallotError {
             BallotError::TallyNotAvailable => "tally not available",
             BallotError::NotWhitelisted => "voter address not on eligibility whitelist",
             BallotError::ZeroTokenBalance => "token balance is zero; cannot compute quadratic weight",
+            BallotError::AlreadyRegistered => "voter already registered",
         })
     }
 }
