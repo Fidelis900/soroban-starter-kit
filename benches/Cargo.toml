@@ -82,6 +82,22 @@ harness = false
 name = "timelock_ops"
 harness = false
 
+[[bench]]
+name = "quadratic_voting"
+harness = false
+
+[[bench]]
+name = "amm_simulation"
+harness = false
+
+[[bench]]
+name = "multisig_signature_verification"
+harness = false
+
+[[bench]]
+name = "staking_reward_accumulation"
+harness = false
+
 [dev-dependencies]
 criterion = { workspace = true }
 soroban-common = { workspace = true }
