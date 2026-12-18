@@ -40,8 +40,8 @@
 //! `commit_vote_blinded` stores `hash(secret ++ choice ++ proof)` without
 //! binding it to the voter's address.  During the reveal phase any relayer may
 //! call `reveal_vote_blinded(commitment, secret, choice, proof)` to record the
-//! vote.  The emitted event contains only the commitment hash and choice, so
-//! the tally is not linked to the voter address.
+//! vote.  The emitted event contains only the commitment hash, choice, and
+//! reveal phase, so the tally is not linked to the voter address.
 //!
 //! ## Permissionless tally (#1121)
 //!
@@ -220,6 +220,7 @@ mod contract {
                 .instance()
                 .set(&DataKey::VotingEnd, &voting_end);
             env.storage().instance().set(&DataKey::TotalVotes, &0i128);
+            env.storage().instance().set(&DataKey::VoterCount, &0u32);
             env.storage().instance().set(&DataKey::Quorum, &quorum);
             env.storage().instance().set(&DataKey::CommitPhase, &false);
             env.storage().instance().set(&DataKey::RevealPhase, &false);
@@ -255,6 +256,7 @@ mod contract {
         ///
         /// # Errors
         /// - [`BallotError::NotInitialized`] if the contract has not been initialized.
+        /// - [`BallotError::AlreadyRegistered`] if the voter is already registered.
         pub fn register_voter(env: Env, voter: Address) -> Result<(), BallotError> {
             let admin: Address = env
                 .storage()
@@ -264,12 +266,25 @@ mod contract {
             admin.require_auth();
 
             let voter_key = DataKey::RegisteredVoter(voter.clone());
+            let is_registered: bool = env.storage().persistent().get(&voter_key).unwrap_or(false);
+            if is_registered {
+                return Err(BallotError::AlreadyRegistered);
+            }
             env.storage().persistent().set(&voter_key, &true);
             env.storage().persistent().extend_ttl(
                 &voter_key,
                 LEDGER_LIFETIME_THRESHOLD,
                 LEDGER_BUMP_AMOUNT,
             );
+
+            let voter_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::VoterCount)
+                .unwrap_or(0u32);
+            env.storage()
+                .instance()
+                .set(&DataKey::VoterCount, &(voter_count + 1));
 
             bump(&env);
             events::voter_registered(&env, &voter);
@@ -313,6 +328,15 @@ mod contract {
             env.storage()
                 .persistent()
                 .remove(&DataKey::RegisteredVoter(voter.clone()));
+
+            let voter_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::VoterCount)
+                .unwrap_or(0u32);
+            env.storage()
+                .instance()
+                .set(&DataKey::VoterCount, &(voter_count.saturating_sub(1)));
 
             bump(&env);
             events::voter_deregistered(&env, &voter);
@@ -780,11 +804,21 @@ mod contract {
         /// computes `sha256(voter_bytes ++ choice_be4 ++ salt)` and checks it
         /// against the stored commitment.  On success the choice is tallied.
         /// On mismatch the call panics, so the commitment is not consumed.
+        /// Panics if `choice` is outside the configured choices (#1586).
         pub fn reveal_vote(env: Env, voter: Address, choice: u32, salt: Bytes) {
             voter.require_auth();
             Self::require_registered(&env, &voter);
             Self::require_whitelisted(&env, &voter);
             Self::require_reveal_phase(&env);
+
+            let choices: Vec<String> = env
+                .storage()
+                .instance()
+                .get(&DataKey::Choices)
+                .unwrap_or_else(|| panic!("not initialized"));
+            if choice >= choices.len() {
+                panic!("invalid vote choice");
+            }
 
             let key = DataKey::Commitment(voter.clone());
             let commitment: BytesN<32> = env
@@ -1072,6 +1106,14 @@ mod contract {
                 .instance()
                 .get(&DataKey::TotalVotes)
                 .unwrap_or(0i128)
+        }
+
+        /// Number of currently registered voters (#1583).
+        pub fn get_voter_count(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&DataKey::VoterCount)
+                .unwrap_or(0u32)
         }
 
         // ── Internal helpers ────────────────────────────────────────────────
