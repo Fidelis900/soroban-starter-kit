@@ -2573,3 +2573,109 @@ fn test_set_lockup_rejects_past_timestamp() {
     ));
     assert_eq!(client.get_lockup_deadline(), None);
 }
+
+// ── #1613 get_dispute view ────────────────────────────────────────────────────
+
+#[test]
+fn test_get_dispute_returns_none_when_no_dispute() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (client, ..) = setup_funded_escrow(&env);
+    assert_eq!(client.get_dispute(), None);
+}
+
+#[test]
+fn test_get_dispute_returns_details_while_open() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (client, _, buyer, _seller, arbiter, ..) = setup_funded_escrow(&env);
+    client.raise_dispute(&buyer);
+
+    let dispute = client.get_dispute().expect("dispute should be present");
+    assert_eq!(dispute.disputer, buyer);
+    assert_eq!(dispute.arbiter, arbiter);
+    assert!(dispute.deadline > env.ledger().sequence());
+}
+
+#[test]
+fn test_get_dispute_returns_none_after_resolution() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (client, _, buyer, _seller, arbiter, ..) = setup_funded_escrow(&env);
+    client.raise_dispute(&buyer);
+    assert!(client.get_dispute().is_some());
+
+    client.resolve_dispute(&arbiter, &true);
+    assert_eq!(client.get_dispute(), None);
+}
+
+// ── #1614 partial release above remaining balance ─────────────────────────────
+
+#[test]
+fn test_release_partial_above_remaining_balance_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (client, _, _buyer, _seller, _arbiter, _token, amount) = setup_funded_escrow(&env);
+    let first = amount / 2;
+    client.release_partial(&first);
+    assert_eq!(client.get_escrow_info().amount, amount - first);
+
+    // Requesting more than the remaining balance must be rejected.
+    let remaining = amount - first;
+    assert!(matches!(
+        client.try_release_partial(&(remaining + 1)),
+        Err(Ok(EscrowError::InsufficientFunds))
+    ));
+
+    // State stays consistent after the rejected call.
+    assert_eq!(client.get_escrow_info().amount, remaining);
+    assert_eq!(client.get_state(), Some(EscrowState::Funded));
+
+    // A valid partial release of exactly the remainder still succeeds.
+    client.release_partial(&remaining);
+    assert_eq!(client.get_escrow_info().amount, 0);
+}
+
+#[test]
+fn test_release_milestone_above_remaining_balance_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (client, buyer, _seller, _arbiter, _token, m1, m2) =
+        setup_funded_milestone_escrow(&env);
+
+    // Release the first milestone; only m2 remains.
+    client.release_milestone(&buyer, &0u32);
+    assert_eq!(client.get_escrow_info().amount, m2);
+
+    // Simulate a milestone whose amount exceeds the remaining escrow balance.
+    let contract_id = client.address.clone();
+    env.as_contract(&contract_id, || {
+        let mut milestones = env
+            .storage()
+            .instance()
+            .get::<DataKey, Vec<Milestone>>(&DataKey::Milestones)
+            .unwrap();
+        let mut inflated = milestones.get(1).unwrap();
+        inflated.amount = m2 + 1;
+        milestones.set(1, inflated);
+        env.storage().instance().set(&DataKey::Milestones, &milestones);
+    });
+
+    assert!(matches!(
+        client.try_release_milestone(&buyer, &1u32),
+        Err(Ok(EscrowError::InsufficientFunds))
+    ));
+
+    // Escrow state and balances are unchanged after the rejected call.
+    assert_eq!(client.get_escrow_info().amount, m2);
+    assert_eq!(client.get_state(), Some(EscrowState::Funded));
+    let milestones = client.get_milestones();
+    assert!(milestones.get(0).unwrap().released);
+    assert!(!milestones.get(1).unwrap().released);
+    let _ = m1;
+}

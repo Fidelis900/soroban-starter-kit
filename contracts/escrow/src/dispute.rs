@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{Address, Env, Vec};
 
 use crate::errors::EscrowError;
 use crate::events;
@@ -10,6 +10,79 @@ use crate::storage::{DataKey, EscrowState};
 use DataKey::*;
 
 const BPS_DENOMINATOR: u32 = 10_000;
+
+/// Snapshot of the currently active dispute.
+///
+/// Returned by [`get_dispute`] so callers can inspect an open dispute without
+/// reconstructing it from emitted events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisputeDetails {
+    /// The party (buyer or seller) that raised the dispute.
+    pub disputer: Address,
+    /// Numeric reason code recorded when the dispute was raised.
+    pub reason_code: u32,
+    /// The arbiter set configured for this escrow (empty for single-arbiter
+    /// escrows, in which case [`DataKey::Arbiter`] holds the arbiter).
+    pub arbiters: Vec<Address>,
+    /// Ledger sequence at which the dispute times out and can be claimed by
+    /// the buyer via [`claim_dispute_timeout`].
+    pub deadline: u32,
+}
+
+/// Return the details of the active dispute, if any.
+///
+/// Returns `Some(DisputeDetails)` while the escrow is in the
+/// [`EscrowState::Disputed`] state, containing the disputer, reason code, the
+/// arbiter set, and the deadline ledger (derived from the stored
+/// [`DataKey::DisputeRaisedAt`] and the configured
+/// [`DataKey::DisputeTimeoutLedgers`]).
+///
+/// Returns `None` when no dispute is active — i.e. the escrow state is not
+/// [`EscrowState::Disputed`], or no dispute has been recorded.
+pub fn get_dispute(env: Env) -> Option<DisputeDetails> {
+    let state: EscrowState = env.storage().instance().get(&State)?;
+    if state != EscrowState::Disputed {
+        return None;
+    }
+
+    let disputer: Address = env.storage().instance().get(&DisputeRaisedBy)?;
+    let reason_code: u32 = env
+        .storage()
+        .instance()
+        .get(&DisputeReason)
+        .unwrap_or(0);
+
+    let arbiters: Vec<Address> = env
+        .storage()
+        .instance()
+        .get(&DataKey::Arbiters)
+        .unwrap_or_else(|| {
+            let mut v = Vec::new(&env);
+            if let Some(single) = env.storage().instance().get::<_, Address>(&Arbiter) {
+                v.push_back(single);
+            }
+            v
+        });
+
+    let raised_at: u32 = env
+        .storage()
+        .instance()
+        .get(&DisputeRaisedAt)
+        .unwrap_or(0);
+    let timeout: u32 = env
+        .storage()
+        .instance()
+        .get(&DisputeTimeoutLedgers)
+        .unwrap_or(0);
+    let deadline = raised_at.saturating_add(timeout);
+
+    Some(DisputeDetails {
+        disputer,
+        reason_code,
+        arbiters,
+        deadline,
+    })
+}
 
 /// Compute the arbiter fee owed on `amount` given the configured fee (in bps).
 ///
@@ -64,6 +137,10 @@ fn settle(
     let disputed: i128 = get_required(&env, &Amount)?;
     let remaining = pay_arbiter_fee(&env, arbiter, disputed)?;
 
+    env.storage().instance().remove(&DisputeRaisedAt);
+    env.storage().instance().remove(&DisputeRaisedBy);
+    env.storage().instance().remove(&DisputeReason);
+
     if release_to_seller_flag {
         env.storage()
             .instance()
@@ -101,6 +178,9 @@ pub fn raise_dispute(env: Env, caller: Address) -> Result<(), EscrowError> {
     }
 
     env.storage().instance().set(&State, &EscrowState::Disputed);
+    // Record who raised the dispute and when, for inspection and timeout tracking
+    env.storage().instance().set(&DisputeRaisedBy, &caller);
+    env.storage().instance().set(&DisputeReason, &0u32);
     // Record when the dispute was raised for timeout tracking (issue #709)
     env.storage()
         .instance()
@@ -142,6 +222,8 @@ pub fn claim_dispute_timeout(env: Env) -> Result<(), EscrowError> {
     // Auto-resolve in buyer's favour
     env.storage().instance().set(&State, &EscrowState::Funded);
     env.storage().instance().remove(&DisputeRaisedAt);
+    env.storage().instance().remove(&DisputeRaisedBy);
+    env.storage().instance().remove(&DisputeReason);
     refund_to_buyer(env)
 }
 

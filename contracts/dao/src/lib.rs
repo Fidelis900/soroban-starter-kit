@@ -168,6 +168,8 @@ mod contract {
     const DEFAULT_QUORUM_EMA_WINDOW: u32 = 10;
     /// Basis points denominator.
     const BPS_DENOMINATOR: u32 = 10_000;
+    /// Maximum valid quorum value in basis points (100%).
+    const MAX_QUORUM_BPS: u32 = 10_000;
 
     #[contract]
     pub struct DaoContract;
@@ -500,11 +502,7 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -626,11 +624,7 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -884,11 +878,7 @@ mod contract {
             Self::require_initialized(&env)?;
             delegator.require_auth();
 
-            let proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -944,11 +934,7 @@ mod contract {
             Self::require_initialized(&env)?;
             voter.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -1085,11 +1071,7 @@ mod contract {
         ) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             // Tokens can only be retrieved once voting has closed.
             if env.ledger().sequence() <= proposal.deadline {
@@ -1150,11 +1132,7 @@ mod contract {
         pub fn queue_proposal(env: Env, proposal_id: u32) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -1275,11 +1253,7 @@ mod contract {
         pub fn execute_proposal(env: Env, proposal_id: u32) -> Result<(), DaoError> {
             Self::require_initialized(&env)?;
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1401,11 +1375,7 @@ mod contract {
             }
             guardian.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1447,11 +1417,7 @@ mod contract {
                 .ok_or(DaoError::NotInitialized)?;
             admin.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Queued {
                 return Err(DaoError::InvalidState);
@@ -1488,11 +1454,7 @@ mod contract {
                 .ok_or(DaoError::NotInitialized)?;
             admin.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
@@ -1535,11 +1497,7 @@ mod contract {
             Self::require_initialized(&env)?;
             proposer.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.proposer != proposer {
                 return Err(DaoError::NotProposer);
@@ -1646,7 +1604,7 @@ mod contract {
             non_circulating: Vec<Address>,
         ) -> Result<(), DaoError> {
             Self::require_admin(&env, &admin)?;
-            if quorum_bps > BPS_DENOMINATOR {
+            if quorum_bps > MAX_QUORUM_BPS {
                 return Err(DaoError::InvalidQuorumBps);
             }
             if non_circulating.len() > MAX_NON_CIRCULATING_HOLDERS {
@@ -1658,6 +1616,11 @@ mod contract {
             env.storage()
                 .instance()
                 .set(&DataKey::NonCirculatingHolders, &non_circulating);
+            // Keep the adaptive-quorum EMA in sync so `current_quorum_bps`
+            // reflects the newly configured value.
+            env.storage()
+                .instance()
+                .set(&DataKey::QuorumEmaBps, &quorum_bps);
             bump_instance(&env);
             events::dynamic_quorum_set(&env, &admin, quorum_bps, non_circulating.len());
             Ok(())
@@ -1762,11 +1725,7 @@ mod contract {
             }
             council.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             if proposal.state != ProposalState::Active
                 && proposal.state != ProposalState::Queued
@@ -1831,11 +1790,7 @@ mod contract {
             Self::require_initialized(&env)?;
             proposer.require_auth();
 
-            let mut proposal: Proposal = env
-                .storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)?;
+            let mut proposal: Proposal = Self::load_proposal(&env, proposal_id)?;
 
             // Only the original proposer may use this entry point.
             if proposal.proposer != proposer {
@@ -1865,10 +1820,7 @@ mod contract {
         /// Return a proposal by ID.
         #[must_use]
         pub fn get_proposal(env: Env, proposal_id: u32) -> Result<Proposal, DaoError> {
-            env.storage()
-                .persistent()
-                .get(&ProposalKey::Proposal(proposal_id))
-                .ok_or(DaoError::ProposalNotFound)
+            Self::load_proposal(&env, proposal_id)
         }
 
         /// Return total number of proposals created.
@@ -1952,6 +1904,15 @@ mod contract {
                 proposals: page.items,
                 next_cursor: page.next_cursor,
             }
+        }
+
+        /// Load a proposal by ID, returning [`DaoError::ProposalNotFound`] when
+        /// it does not exist.
+        fn load_proposal(env: &Env, proposal_id: u32) -> Result<Proposal, DaoError> {
+            env.storage()
+                .persistent()
+                .get(&ProposalKey::Proposal(proposal_id))
+                .ok_or(DaoError::ProposalNotFound)
         }
 
         /// Verify `admin` is the stored admin and has authorized the call.

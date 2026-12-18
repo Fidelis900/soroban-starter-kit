@@ -1861,6 +1861,86 @@ fn test_set_dynamic_quorum_invalid_bps_fails() {
     client.set_dynamic_quorum(&admin, &10_001, &Vec::new(&env));
 }
 
+/// #1610: set_dynamic_quorum accepts the boundary values 0 and 10_000 and
+/// stores them, with current_quorum_bps reflecting the update.
+#[test]
+fn test_set_dynamic_quorum_accepts_boundary_values() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, _token, _) = setup(&env);
+
+    client.set_dynamic_quorum(&admin, &0, &Vec::new(&env));
+    assert_eq!(client.dynamic_quorum_config().0, 0);
+    assert_eq!(client.current_quorum_bps(), 0);
+
+    client.set_dynamic_quorum(&admin, &10_000, &Vec::new(&env));
+    assert_eq!(client.dynamic_quorum_config().0, 10_000);
+    assert_eq!(client.current_quorum_bps(), 10_000);
+}
+
+/// #1610: a rejected update must not overwrite the previously stored config.
+#[test]
+fn test_set_dynamic_quorum_invalid_bps_preserves_previous_config() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, _token, _) = setup(&env);
+
+    client.set_dynamic_quorum(&admin, &2_500, &Vec::new(&env));
+    assert_eq!(client.current_quorum_bps(), 2_500);
+
+    let result = client.try_set_dynamic_quorum(&admin, &10_001, &Vec::new(&env));
+    assert!(result.is_err(), "bps above 10_000 must be rejected");
+    assert_eq!(client.dynamic_quorum_config().0, 2_500);
+    assert_eq!(client.current_quorum_bps(), 2_500);
+}
+
+/// #1612: vote on an unknown proposal id returns ProposalNotFound (#4).
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn test_vote_unknown_proposal_returns_not_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &voter, 600);
+    client.vote(&voter, &999, &true);
+}
+
+/// #1612: queue on an unknown proposal id returns ProposalNotFound (#4).
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn test_queue_unknown_proposal_returns_not_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin, _token, _) = setup(&env);
+
+    client.queue_proposal(&999);
+}
+
+/// #1612: execute on an unknown proposal id returns ProposalNotFound (#4).
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn test_execute_unknown_proposal_returns_not_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin, _token, _) = setup(&env);
+
+    client.execute_proposal(&999);
+}
+
+/// #1612: veto on an unknown proposal id returns ProposalNotFound (#4).
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn test_veto_unknown_proposal_returns_not_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin, _token, _) = setup(&env);
+
+    client.veto_proposal(&999);
+}
+
 /// Only the admin may configure the dynamic quorum.
 #[test]
 #[should_panic(expected = "Error(Contract, #1)")]
