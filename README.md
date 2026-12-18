@@ -59,6 +59,7 @@ just --list
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
 | **Lottery** | Verifiable on-chain lottery with commit-reveal randomness | Raffles, fair draws, decentralised prize distribution | ✅ Complete |
 | **Auction** ([docs](docs/auction.md)) | English and Dutch auctions with NFT escrow, reserve pricing, and instant settlement | NFT sales, token sales, liquidations, price discovery | ✅ Complete |
+| **Ballot** ([docs](docs/ballot.md)) | Multi-choice ballot with plain, whitelisted, quadratic, commit–reveal, and ranked voting | Governance votes, polls, DAO decisions | ✅ Complete |
 
 ### Token Contract Features
 - **Standard Interface**: Full Soroban token compatibility

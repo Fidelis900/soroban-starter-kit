@@ -74,6 +74,14 @@
 //! `whitelist_voter` and `unwhitelist_voter` toggle individual bits.
 //! `is_whitelisted` reads a bit in O(1).  `vote_whitelisted` requires the
 //! voter to be both registered and present in the BitSet.
+//!
+//! All voter-authenticated voting entry points (`vote`, `vote_whitelisted`,
+//! `vote_quadratic`, `vote_ranked`, `commit_vote`, `reveal_vote`, and
+//! `commit_vote_blinded`) share the single internal whitelist gate (#1588).
+//! Once any voter has been whitelisted the gate is enabled and a voter who
+//! is not in the BitSet is rejected on every path; until then (whitelist
+//! never used) behaviour is unchanged. `vote_whitelisted` always requires
+//! eligibility, as its name promises. See `docs/ballot.md`.
 
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, String, Vec};
 
@@ -322,6 +330,8 @@ mod contract {
         /// - [`BallotError::VotingNotStarted`] before the window opens.
         /// - [`BallotError::VotingClosed`] after the window closes.
         /// - [`BallotError::NotRegistered`] if the voter is not registered.
+        /// - [`BallotError::NotWhitelisted`] if the whitelist is enabled and
+        ///   the voter is not on it (#1588).
         /// - [`BallotError::AlreadyVoted`] if the voter has already voted.
         /// - [`BallotError::InvalidChoice`] if `choice` is out of range.
         pub fn vote(env: Env, voter: Address, choice: u32) -> Result<(), BallotError> {
@@ -366,6 +376,8 @@ mod contract {
             if !is_registered {
                 return Err(BallotError::NotRegistered);
             }
+
+            Self::whitelist_gate(&env, &voter, false)?;
 
             let voted_key = DataKey::HasVoted(voter.clone());
             let has_voted: bool = env.storage().persistent().get(&voted_key).unwrap_or(false);
@@ -563,9 +575,9 @@ mod contract {
                 return Err(BallotError::NotRegistered);
             }
 
-            if !Self::check_whitelisted(&env, &voter) {
-                return Err(BallotError::NotWhitelisted);
-            }
+            // Explicitly whitelisted entry point: eligibility is always
+            // required, even before any other voter has been whitelisted.
+            Self::whitelist_gate(&env, &voter, true)?;
 
             let voted_key = DataKey::HasVoted(voter.clone());
             let has_voted: bool = env.storage().persistent().get(&voted_key).unwrap_or(false);
@@ -612,6 +624,8 @@ mod contract {
         /// - [`BallotError::NotInitialized`]
         /// - [`BallotError::VotingNotStarted`] / [`BallotError::VotingClosed`]
         /// - [`BallotError::NotRegistered`]
+        /// - [`BallotError::NotWhitelisted`] if the whitelist is enabled and
+        ///   the voter is not on it (#1588).
         /// - [`BallotError::AlreadyVoted`]
         /// - [`BallotError::InvalidChoice`]
         /// - [`BallotError::ZeroTokenBalance`] if `tokens` is zero.
@@ -666,6 +680,8 @@ mod contract {
             if !is_registered {
                 return Err(BallotError::NotRegistered);
             }
+
+            Self::whitelist_gate(&env, &voter, false)?;
 
             let voted_key = DataKey::HasVoted(voter.clone());
             let has_voted: bool = env.storage().persistent().get(&voted_key).unwrap_or(false);
@@ -748,6 +764,7 @@ mod contract {
         pub fn commit_vote(env: Env, voter: Address, commitment: BytesN<32>) {
             voter.require_auth();
             Self::require_registered(&env, &voter);
+            Self::require_whitelisted(&env, &voter);
             Self::require_commit_phase(&env);
             let key = DataKey::Commitment(voter.clone());
             if env.storage().persistent().has(&key) {
@@ -766,6 +783,7 @@ mod contract {
         pub fn reveal_vote(env: Env, voter: Address, choice: u32, salt: Bytes) {
             voter.require_auth();
             Self::require_registered(&env, &voter);
+            Self::require_whitelisted(&env, &voter);
             Self::require_reveal_phase(&env);
 
             let key = DataKey::Commitment(voter.clone());
@@ -801,6 +819,9 @@ mod contract {
         pub fn commit_vote_blinded(env: Env, voter: Address, commitment: BytesN<32>) {
             voter.require_auth();
             Self::require_registered(&env, &voter);
+            // Eligibility is enforced here, where the voter is known; the
+            // blinded reveal itself is permissionless and carries no voter.
+            Self::require_whitelisted(&env, &voter);
             Self::require_commit_phase(&env);
 
             let voter_key = DataKey::Commitment(voter.clone());
@@ -888,6 +909,7 @@ mod contract {
         pub fn vote_ranked(env: Env, voter: Address, preferences: Vec<u32>) {
             voter.require_auth();
             Self::require_registered(&env, &voter);
+            Self::require_whitelisted(&env, &voter);
             Self::require_voting_active(&env);
 
             let choices: Vec<String> = env
@@ -1177,6 +1199,54 @@ mod contract {
             if !active {
                 panic!("reveal phase is not active");
             }
+        }
+
+        /// Whether the eligibility whitelist is in use (#1588).
+        ///
+        /// The whitelist becomes enabled the first time any voter is
+        /// whitelisted (the BitSet capacity grows beyond zero) and stays
+        /// enabled even if that voter is later unwhitelisted, because the
+        /// slot allocation is retained. Ballots that never whitelist anyone
+        /// keep their original behaviour on every voting entry point.
+        fn whitelist_enabled(env: &Env) -> bool {
+            let capacity: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::WhitelistCapacity)
+                .unwrap_or(0);
+            capacity > 0
+        }
+
+        /// The single whitelist gate shared by every voting entry point
+        /// (#1588).
+        ///
+        /// With `required = true` the voter must be whitelisted, regardless
+        /// of whether the whitelist has been used yet — this is the
+        /// `vote_whitelisted` contract. With `required = false` the voter
+        /// must be whitelisted only once the whitelist is enabled (see
+        /// [`Self::whitelist_enabled`]); when it is not enabled the gate is
+        /// a no-op and behaviour is unchanged. Returns
+        /// [`BallotError::NotWhitelisted`] on rejection.
+        fn whitelist_gate(
+            env: &Env,
+            voter: &Address,
+            required: bool,
+        ) -> Result<(), BallotError> {
+            if (required || Self::whitelist_enabled(env))
+                && !Self::check_whitelisted(env, voter)
+            {
+                return Err(BallotError::NotWhitelisted);
+            }
+            Ok(())
+        }
+
+        /// Panic-style adapter over [`Self::whitelist_gate`] for the
+        /// commit-reveal and ranked entry points, which (like
+        /// `require_registered`) signal failures by panicking rather than
+        /// returning a `Result`.
+        fn require_whitelisted(env: &Env, voter: &Address) {
+            Self::whitelist_gate(env, voter, false)
+                .unwrap_or_else(|_| panic!("voter is not whitelisted"));
         }
 
         /// Read the whitelist bit for `voter` from the compact BitSet (#1500).
