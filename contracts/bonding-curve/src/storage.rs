@@ -103,6 +103,23 @@ pub enum CurveModel {
     Sigmoid { midpoint: i128, steepness: u32 },
 }
 
+/// Preview of a prospective `buy` (#1589), returned by `get_buy_quote`.
+///
+/// Mirrors exactly what the next `buy` for the same amount would do at the
+/// current curve state, without mutating any storage.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuyQuote {
+    /// Curve tokens the buyer would receive (equal to the quoted amount).
+    pub tokens_out: i128,
+    /// Gross payment-token cost charged by `buy` before the fee split.
+    pub cost: i128,
+    /// Protocol fee deducted from `cost` and routed to the treasury.
+    pub fee: i128,
+    /// Amount credited to the curve reserve by `buy` (`cost - fee`).
+    pub reserve_credit: i128,
+}
+
 /// Represents the lifecycle state of the bonding curve.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
