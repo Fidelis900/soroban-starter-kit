@@ -75,6 +75,7 @@ just --list
 - **State Management**: Clear transaction lifecycle
 - **Token Agnostic**: Works with any Soroban token
 - **Event Emission**: All operations emit events for tracking
+- **Dispute Resolution Runbook**: See [docs/escrow-disputes.md](docs/escrow-disputes.md) for dispute timelines, timeout claims, and multi-arbiter approvals
 
 ### Vesting Contract Features
 - **Cliff + Linear Schedule**: Tokens unlock linearly between `cliff_ledger` and `end_ledger`
@@ -397,6 +398,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [Gas / Compute Unit Costs](docs/gas-costs.md) — Measured and estimated CU costs per contract function
 - [Getting Started Tutorial](docs/getting-started-tutorial.md) — End-to-end guide to building, testing, optimizing, and deploying your first custom contract
 - [Storage, TTL & State Archival Runbook](docs/storage-ttl-runbook.md) — Instance vs persistent TTL management, rent cost estimation, TTL renewal patterns, and archive restoration procedures
+- [Escrow Dispute Resolution Runbook](docs/escrow-disputes.md) — Raising disputes, arbiter resolution, timeout claims, and cancellation rules
 - [Soroban Documentation](https://soroban.stellar.org/docs)
 - [Stellar Developer Discord](https://discord.gg/stellardev)
 - [Soroban Examples](https://github.com/stellar/soroban-examples)

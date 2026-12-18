@@ -34,6 +34,16 @@ pub fn get_state(env: Env) -> Option<EscrowState> {
     env.storage().instance().get(&State)
 }
 
+pub fn get_fee_config(env: Env) -> (u32, soroban_sdk::Address) {
+    let fee_bps: u32 = env.storage().instance().get(&FeeBps).unwrap_or(0);
+    let treasury: soroban_sdk::Address = env
+        .storage()
+        .instance()
+        .get(&Treasury)
+        .unwrap_or_else(|| soroban_sdk::Address::from_str(&env, ""));
+    (fee_bps, treasury)
+}
+
 pub fn is_deadline_passed(env: Env) -> bool {
     let deadline: u32 = env.storage().instance().get(&Deadline).unwrap_or(0);
     env.ledger().sequence() > deadline
