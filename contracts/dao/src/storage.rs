@@ -98,6 +98,26 @@ pub struct VoteKey {
     pub voter: Address,
 }
 
+/// Key for a voter's recorded vote receipt (issue #1607). Stored in
+/// persistent storage.
+#[contracttype]
+#[derive(Clone)]
+pub struct VoteReceiptKey {
+    pub proposal_id: u32,
+    pub voter: Address,
+}
+
+/// Recorded choice and voting weight for a voter on a proposal
+/// (issue #1607).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoteReceipt {
+    /// The choice the voter selected.
+    pub choice: Symbol,
+    /// The voting weight counted at the time the vote was cast.
+    pub weight: i128,
+}
+
 /// Key for the amount of governance tokens a voter locked into the DAO for a
 /// specific proposal. Stored in persistent storage.
 #[contracttype]
