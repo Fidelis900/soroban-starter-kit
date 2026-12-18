@@ -183,6 +183,31 @@ pub fn require_state(env: &Env, expected: EscrowState) -> Result<(), crate::erro
     Ok(())
 }
 
+/// Canonical state-transition guard shared by every value-moving entry point
+/// (fund, deliver, approve, release, refund, and dispute paths).
+///
+/// Reads the current [`EscrowState`] from instance storage and validates that
+/// it is one of the `allowed` states.  Returns `Err(EscrowError::NotInitialized)`
+/// when no state has been stored yet, and `Err(EscrowError::InvalidState)` when
+/// the current state is not permitted.
+///
+/// This is the single guard used by `lifecycle.rs` and `dispute.rs` so that all
+/// entry points validate state transitions identically.
+pub fn require_transition(
+    env: &Env,
+    allowed: &[EscrowState],
+) -> Result<EscrowState, crate::errors::EscrowError> {
+    let state: EscrowState = env
+        .storage()
+        .instance()
+        .get(&DataKey::State)
+        .ok_or(crate::errors::EscrowError::NotInitialized)?;
+    if !allowed.contains(&state) {
+        return Err(crate::errors::EscrowError::InvalidState);
+    }
+    Ok(state)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {

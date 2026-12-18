@@ -72,7 +72,7 @@ pub enum EscrowError {
     /// its percentages do not sum to exactly 10 000 bps.
     InvalidMilestoneSchedule = 25,
     /// A release was attempted before the configured lockup timestamp elapsed.
-    LockupPeriodActive = 23,
+    LockupPeriodActive = 26,
 }
 
 /// Converts the unit error returned by `soroban_common::validate_deadline`
@@ -153,7 +153,7 @@ EscrowError::InvalidPartialAmount = {}\n\
 EscrowError::MutualCancelNotAllowed = {}\n\
 EscrowError::DisputeWindowClosed = {}\n\
 EscrowError::DisputeWindowOpen = {}\n\
-EscrowError::InvalidMilestoneSchedule = {}\n",
+EscrowError::InvalidMilestoneSchedule = {}\n\
 EscrowError::LockupPeriodActive = {}\n",
             EscrowError::NotAuthorized as u32,
             EscrowError::InvalidState as u32,

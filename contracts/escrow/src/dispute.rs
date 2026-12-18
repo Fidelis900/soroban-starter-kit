@@ -4,6 +4,7 @@ use crate::errors::EscrowError;
 use crate::events;
 use crate::lifecycle::{
     MAX_ARBITER_FEE_BPS, extend_ttl, get_required, refund_to_buyer, release_to_seller,
+    require_state,
 };
 use crate::storage::{DataKey, EscrowState};
 
@@ -172,10 +173,10 @@ pub fn raise_dispute(env: Env, caller: Address) -> Result<(), EscrowError> {
     }
     caller.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if !matches!(state, EscrowState::Funded | EscrowState::Delivered) {
-        return Err(EscrowError::InvalidState);
-    }
+    require_state(
+        &env,
+        &[EscrowState::Funded, EscrowState::Delivered],
+    )?;
 
     env.storage().instance().set(&State, &EscrowState::Disputed);
     // Record who raised the dispute and when, for inspection and timeout tracking
@@ -199,10 +200,7 @@ pub fn claim_dispute_timeout(env: Env) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Disputed {
-        return Err(EscrowError::InvalidState);
-    }
+    require_state(&env, &[EscrowState::Disputed])?;
 
     let timeout: u32 = env
         .storage()
@@ -232,10 +230,7 @@ pub fn resolve_dispute(
     caller: Address,
     release_to_seller_flag: bool,
 ) -> Result<(), EscrowError> {
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Disputed {
-        return Err(EscrowError::InvalidState);
-    }
+    require_state(&env, &[EscrowState::Disputed])?;
 
     let arbiters_opt: Option<soroban_sdk::Vec<Address>> =
         env.storage().instance().get(&DataKey::Arbiters);
@@ -263,10 +258,7 @@ pub fn approve_dispute(
     #[cfg(feature = "pausable")]
     crate::EscrowContract::require_not_paused(&env)?;
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Disputed {
-        return Err(EscrowError::InvalidState);
-    }
+    require_state(&env, &[EscrowState::Disputed])?;
 
     let arbiters: soroban_sdk::Vec<Address> = env
         .storage()

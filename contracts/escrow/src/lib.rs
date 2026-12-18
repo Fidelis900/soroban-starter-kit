@@ -315,7 +315,7 @@ mod contract {
             fee_bps: u32,
             treasury: Address,
         ) -> Result<(), EscrowError> {
-            lifecycle::set_fee_config(env, fee_bps, treasury)
+            admin::set_fee_config(env, fee_bps, treasury)
         }
 
         /// Return the current fee in basis points and treasury address, or
@@ -513,21 +513,11 @@ mod contract {
         const UPGRADE_DELAY_LEDGERS: u32 = 17_280;
 
         pub fn pause(env: Env) -> Result<(), EscrowError> {
-            let admin = require_admin(&env)?;
-            admin.require_auth();
-            env.storage().instance().set(&DataKey::Paused, &true);
-            lifecycle::extend_ttl(&env);
-            events::paused(&env, &admin);
-            Ok(())
+            admin::pause(env)
         }
 
         pub fn unpause(env: Env) -> Result<(), EscrowError> {
-            let admin = require_admin(&env)?;
-            admin.require_auth();
-            env.storage().instance().set(&DataKey::Paused, &false);
-            lifecycle::extend_ttl(&env);
-            events::unpaused(&env, &admin);
-            Ok(())
+            admin::unpause(env)
         }
 
         #[must_use]

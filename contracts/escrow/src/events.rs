@@ -102,15 +102,15 @@ pub fn dispute_timeout_claimed(env: &Env, buyer: &Address, amount: i128) {
         .publish((Symbol::new(env, "dispute_timeout"), buyer.clone()), amount);
 }
 
-/// Emitted when the contract is paused.
-/// Topics: (Symbol, Address) — event name, admin
+/// Emitted when the contract is paused (#1615).
+/// Topics: (Symbol, Address) — event name, caller (admin)
 pub fn paused(env: &Env, admin: &Address) {
     env.events()
         .publish((Symbol::new(env, "paused"), admin.clone()), ());
 }
 
-/// Emitted when the contract is unpaused.
-/// Topics: (Symbol, Address) — event name, admin
+/// Emitted when the contract is unpaused (#1615).
+/// Topics: (Symbol, Address) — event name, caller (admin)
 pub fn unpaused(env: &Env, admin: &Address) {
     env.events()
         .publish((Symbol::new(env, "unpaused"), admin.clone()), ());

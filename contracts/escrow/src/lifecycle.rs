@@ -27,6 +27,23 @@ fn validate_amount(amount: i128) -> Result<(), EscrowError> {
     Ok(())
 }
 
+/// Single state-transition guard used by every value-moving entry point.
+///
+/// Reads the current [`EscrowState`] and rejects the call with
+/// [`EscrowError::InvalidState`] unless it is one of `allowed_states`.
+/// Returns the current state so callers can branch on it without re-reading
+/// storage.
+pub(crate) fn require_transition(
+    env: &Env,
+    allowed_states: &[EscrowState],
+) -> Result<EscrowState, EscrowError> {
+    let state: EscrowState = get_required(env, &State)?;
+    if !allowed_states.contains(&state) {
+        return Err(EscrowError::InvalidState);
+    }
+    Ok(state)
+}
+
 pub(crate) fn validate_parties(
     buyer: &Address,
     seller: &Address,
@@ -363,10 +380,7 @@ pub fn fund(env: Env) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Created {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Created])?;
 
     let token_contract: Address = get_required(&env, &TokenContract)?;
     let amount: i128 = get_required(&env, &Amount)?;
@@ -398,10 +412,7 @@ pub fn mark_delivered(env: Env) -> Result<(), EscrowError> {
     let seller: Address = get_required(&env, &Seller)?;
     seller.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Funded {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded])?;
 
     env.storage()
         .instance()
@@ -436,10 +447,7 @@ pub fn release_partial(env: Env, amount: i128) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Funded {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded])?;
 
     if amount <= 0 {
         return Err(EscrowError::InvalidAmount);
@@ -475,7 +483,7 @@ pub fn request_refund(env: Env) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
+    let state = require_transition(&env, &[EscrowState::Funded, EscrowState::Delivered])?;
     let deadline: u32 = get_required(&env, &Deadline)?;
 
     // Check if deadline passed
@@ -506,11 +514,6 @@ pub fn request_refund(env: Env) -> Result<(), EscrowError> {
         }
     }
 
-    let can_refund = matches!(state, EscrowState::Funded | EscrowState::Delivered);
-    if !can_refund {
-        return Err(EscrowError::InvalidState);
-    }
-
     refund_to_buyer(env)
 }
 
@@ -525,10 +528,7 @@ pub fn request_partial_refund(env: Env) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Funded {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded])?;
 
     let amount: i128 = get_required(&env, &Amount)?;
     if amount <= 0 {
@@ -545,7 +545,7 @@ pub fn claim_expired_refund(env: Env) -> Result<(), EscrowError> {
 
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
-    require_state(&env, EscrowState::Funded)?;
+    require_transition(&env, &[EscrowState::Funded])?;
 
     let deadline: u32 = get_required(&env, &Deadline)?;
     let buffer: u32 = env
@@ -564,10 +564,7 @@ pub fn cancel(env: Env) -> Result<(), EscrowError> {
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Created {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Created])?;
 
     env.storage()
         .instance()
@@ -598,10 +595,7 @@ pub fn mutual_cancel(env: Env, buyer: Address, seller: Address) -> Result<(), Es
     buyer.require_auth();
     seller.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if !matches!(state, EscrowState::Funded | EscrowState::Delivered) {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded, EscrowState::Delivered])?;
 
     // Only redistribute unreleased remainder (issue #1189).
     let amount: i128 = sync_disputable_amount(&env)?;
@@ -642,10 +636,7 @@ pub fn approve_milestone_partial(
     let buyer: Address = get_required(&env, &Buyer)?;
     buyer.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Funded {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded])?;
 
     if release_amount < 0 {
         return Err(EscrowError::InvalidAmount);
@@ -741,10 +732,7 @@ pub fn extend_deadline(env: Env, new_deadline: u32) -> Result<(), EscrowError> {
         return Err(EscrowError::DeadlinePassed);
     }
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if !matches!(state, EscrowState::Funded | EscrowState::Delivered) {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded, EscrowState::Delivered])?;
 
     env.storage().instance().set(&Deadline, &new_deadline);
     extend_ttl(&env);
@@ -808,7 +796,7 @@ fn mark_all_milestones_released(env: &Env) {
 }
 
 pub fn release_to_seller(env: Env) -> Result<(), EscrowError> {
-    require_state(&env, EscrowState::Delivered)?;
+    require_transition(&env, &[EscrowState::Delivered])?;
     require_lockup_elapsed(&env)?;
 
     let seller: Address = get_required(&env, &Seller)?;
@@ -843,7 +831,7 @@ pub fn refund_to_buyer(env: Env) -> Result<(), EscrowError> {
 }
 
 fn refund_to_buyer_with_state(env: Env, state: EscrowState) -> Result<(), EscrowError> {
-    require_state(&env, EscrowState::Funded)?;
+    require_transition(&env, &[EscrowState::Funded])?;
 
     let buyer: Address = get_required(&env, &Buyer)?;
     // Only redistribute unreleased remainder (issue #1189).
@@ -1028,10 +1016,7 @@ pub fn release_milestone(
     }
     caller.require_auth();
 
-    let state: EscrowState = get_required(&env, &State)?;
-    if state != EscrowState::Funded {
-        return Err(EscrowError::InvalidState);
-    }
+    require_transition(&env, &[EscrowState::Funded])?;
 
     require_lockup_elapsed(&env)?;
 
@@ -1208,7 +1193,7 @@ pub fn fund_multi_token(env: Env) -> Result<(), EscrowError> {
 
     match (token_contracts, token_amounts) {
         (Some(contracts), Some(amounts)) => {
-            require_state(&env, EscrowState::Created)?;
+            require_transition(&env, &[EscrowState::Created])?;
             let buyer: Address = get_required(&env, &DataKey::Buyer)?;
             buyer.require_auth();
 
@@ -1267,7 +1252,7 @@ pub fn release_multi_token(env: Env) -> Result<(), EscrowError> {
 
     match (token_contracts, token_amounts) {
         (Some(contracts), Some(amounts)) => {
-            require_state(&env, EscrowState::Delivered)?;
+            require_transition(&env, &[EscrowState::Delivered])?;
             require_lockup_elapsed(&env)?;
             let seller: Address = get_required(&env, &DataKey::Seller)?;
 
@@ -1331,7 +1316,7 @@ pub fn refund_multi_token(env: Env) -> Result<(), EscrowError> {
 
     match (token_contracts, token_amounts) {
         (Some(contracts), Some(amounts)) => {
-            require_state(&env, EscrowState::Funded)?;
+            require_transition(&env, &[EscrowState::Funded])?;
             let buyer: Address = get_required(&env, &DataKey::Buyer)?;
 
             // CEI: finalise state before transfers.
