@@ -130,7 +130,13 @@ impl BondingCurveContract {
             return Err(BondingCurveError::Unauthorized);
         }
         admin.require_auth();
+        let old_treasury: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Treasury)
+            .ok_or(BondingCurveError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
+        events::treasury_updated(&env, &old_treasury, &treasury);
         bump(&env);
         Ok(())
     }
