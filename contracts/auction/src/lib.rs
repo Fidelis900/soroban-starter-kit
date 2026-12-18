@@ -139,6 +139,13 @@ fn min_percentage_bid(highest_bid: i128) -> Result<i128, AuctionError> {
         .ok_or(AuctionError::Overflow)
 }
 
+/// Check if the auction has ended: returns `true` if the current ledger
+/// sequence is strictly after the deadline.
+fn has_auction_ended(env: &Env) -> Result<bool, AuctionError> {
+    let deadline: u32 = get_instance(env, &DataKey::Deadline)?;
+    Ok(env.ledger().sequence() > deadline)
+}
+
 fn bump_instance(env: &Env) {
     soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
@@ -304,11 +311,11 @@ fn place_bid(
         return Err(AuctionError::AuctionEnded);
     }
 
-    let mut deadline: u32 = get_instance(env, &DataKey::Deadline)?;
-    if env.ledger().sequence() > deadline {
+    if has_auction_ended(env)? {
         return Err(AuctionError::AuctionEnded);
     }
 
+    let mut deadline: u32 = get_instance(env, &DataKey::Deadline)?;
     let highest_bid: i128 = get_instance(env, &DataKey::HighestBid)?;
     let min_increment: i128 = get_instance(env, &DataKey::MinIncrement)?;
     let start_price: i128 = get_instance(env, &DataKey::StartPrice)?;
@@ -970,8 +977,7 @@ mod contract {
                 return Err(AuctionError::AlreadyEnded);
             }
 
-            let deadline: u32 = get_instance(&env, &DataKey::Deadline)?;
-            if env.ledger().sequence() <= deadline {
+            if !has_auction_ended(&env)? {
                 return Err(AuctionError::AuctionNotEnded);
             }
 
@@ -1093,6 +1099,7 @@ mod contract {
             );
 
             events::withdrawn(&env, &bidder, pending);
+            events::bid_withdrawn(&env, &bidder, pending);
             Ok(())
         }
 

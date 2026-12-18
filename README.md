@@ -58,6 +58,7 @@ just --list
 | **Swap** | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
 | **Lottery** | Verifiable on-chain lottery with commit-reveal randomness | Raffles, fair draws, decentralised prize distribution | ✅ Complete |
+| **Auction** ([docs](docs/auction.md)) | English and Dutch auctions with NFT escrow, reserve pricing, and instant settlement | NFT sales, token sales, liquidations, price discovery | ✅ Complete |
 
 ### Token Contract Features
 - **Standard Interface**: Full Soroban token compatibility
@@ -159,6 +160,22 @@ just --list
 - **Prize Pool Distribution**: Full ticket pool transferred to winner atomically
 - **State Machine**: Open → Committed → Drawn — each transition is irreversible
 - **Event Emission**: `initialized`, `ticket_purchased`, `committed`, and `winner_drawn` events
+
+### Auction Contract Features
+- **Dual Modes**: English (ascending bids) and Dutch (descending price) auctions in a single contract
+- **NFT Escrow**: Optional custodial escrow — NFT transferred into contract at start, delivered to winner at settlement
+- **Reserve Pricing**: Optional minimum acceptable bid; unmet reserves return item to seller and refund bidder
+- **Minimum Bid Increment**: Configurable absolute and percentage (5%) bid increments prevent griefing
+- **Anti-Sniping**: Late bids extend the deadline, configurable window and extension duration
+- **Buy-It-Now**: Optional instant settlement at or above a configured price
+- **Instant Outbid Refunds**: Previous highest bidder refunded in the same transaction; failed transfers credited to pending balance
+- **Credit Bidding**: Bidders reuse pending refunds toward new bids via `bid_with_credit`
+- **Seller Cancellation**: Cancel before first bid (always) or within grace window after bids (with compensation to top bidder)
+- **NFT Royalty Support**: Queries `royalty_info` on settlement and pays creator royalties if supported
+- **Pull-Over-Push Safety**: Failed seller payments credited to `SellerPending` storage, claimable via `withdraw_seller_proceeds`
+- **Checked Arithmetic**: All bid and refund calculations use checked operations, returning `Overflow` instead of trapping
+- **Event Emission**: Complete lifecycle events including `bid_withdrawn` for indexers (issue #1579)
+- **Detailed Documentation**: Full lifecycle, settlement, and failure documentation in [docs/auction.md](docs/auction.md)
 
 Each template includes:
 - ✅ Complete contract implementation

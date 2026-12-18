@@ -212,3 +212,9 @@ pub fn royalty_paid(env: &Env, recipient: &Address, token_id: u32, amount: i128)
         amount,
     );
 }
+
+/// Emitted when a bidder successfully withdraws their pending refund.
+pub fn bid_withdrawn(env: &Env, bidder: &Address, amount: i128) {
+    env.events()
+        .publish((Symbol::new(env, "bid_withdrawn"), bidder.clone()), amount);
+}
