@@ -445,12 +445,13 @@ pub fn release_partial(env: Env, amount: i128) -> Result<(), EscrowError> {
         return Err(EscrowError::InvalidAmount);
     }
 
-    require_lockup_elapsed(&env)?;
-
+    // Reject over-release before any state mutation or token transfer.
     let stored_amount: i128 = get_required(&env, &Amount)?;
     if amount > stored_amount {
         return Err(EscrowError::InsufficientFunds);
     }
+
+    require_lockup_elapsed(&env)?;
 
     let seller: Address = get_required(&env, &Seller)?;
     let new_amount = stored_amount - amount;
@@ -1052,6 +1053,13 @@ pub fn release_milestone(
         return Err(EscrowError::InvalidState);
     }
     let gross = m.amount;
+
+    // Reject over-release before any state mutation or token transfer.
+    let remaining: i128 = get_required(&env, &Amount)?;
+    if gross > remaining {
+        return Err(EscrowError::InsufficientFunds);
+    }
+
     m.released = true;
     milestones.set(milestone_index, m);
 
@@ -1062,7 +1070,6 @@ pub fn release_milestone(
 
     // Deduct this milestone from the stored remaining amount so existing
     // queries still reflect unreleased funds.
-    let remaining: i128 = get_required(&env, &Amount)?;
     #[allow(clippy::arithmetic_side_effects)]
     let new_remaining = remaining - gross;
     env.storage().instance().set(&Amount, &new_remaining);
