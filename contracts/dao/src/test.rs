@@ -2078,3 +2078,237 @@ fn test_guardian_veto_after_timelock_expiry_fails() {
     env.ledger().with_mut(|l| l.sequence_number = executable_at);
     client.guardian_veto(&guardian, &id);
 }
+
+// ---------------------------------------------------------------------------
+// #1607 — get_vote_receipt view
+// ---------------------------------------------------------------------------
+
+/// get_vote_receipt returns None before the voter has voted.
+#[test]
+fn test_get_vote_receipt_none_before_voting() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &voter, 600);
+
+    assert_eq!(client.get_vote_receipt(&id, &voter), None);
+}
+
+/// get_vote_receipt returns the recorded choice and weight after a direct vote.
+#[test]
+fn test_get_vote_receipt_records_choice_and_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &voter, 600);
+    client.vote(&voter, &id, &false);
+
+    let receipt = client.get_vote_receipt(&id, &voter);
+    assert_eq!(receipt, Some((false, 600)));
+}
+
+/// get_vote_receipt reflects delegated weight at vote time and is unaffected
+/// by later delegation changes.
+#[test]
+fn test_get_vote_receipt_reflects_delegated_weight_at_vote_time() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup_with_quorum_bps(&env, 100, 0);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let delegator = Address::generate(&env);
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &delegator, 200);
+    mint_tokens(&env, &token, &admin, &voter, 300);
+    client.delegate(&delegator, &voter);
+    client.lock_for_vote(&delegator, &id);
+
+    let mut delegators = Vec::new(&env);
+    delegators.push_back(delegator.clone());
+    client.vote_with_delegators(&voter, &id, &true, &delegators);
+
+    // Weight at vote time = 300 + 200 = 500.
+    assert_eq!(client.get_vote_receipt(&id, &voter), Some((true, 500)));
+
+    // Later delegation changes must not alter the recorded receipt.
+    client.undelegate(&delegator);
+    assert_eq!(client.get_vote_receipt(&id, &voter), Some((true, 500)));
+}
+
+// ---------------------------------------------------------------------------
+// #1608 — Reject votes after the voting period ends
+// ---------------------------------------------------------------------------
+
+/// vote_choice after the deadline fails with VotingClosed (#13).
+#[test]
+#[should_panic(expected = "Error(Contract, #13)")]
+fn test_vote_choice_after_deadline_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &voter, 600);
+
+    let deadline = client.get_proposal(&id).deadline;
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+
+    client.vote_choice(&voter, &id, &0);
+}
+
+/// vote_with_delegators after the deadline fails with VotingClosed (#13).
+#[test]
+#[should_panic(expected = "Error(Contract, #13)")]
+fn test_vote_with_delegators_after_deadline_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup_with_quorum_bps(&env, 100, 0);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let delegator = Address::generate(&env);
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &delegator, 200);
+    mint_tokens(&env, &token, &admin, &voter, 300);
+    client.delegate(&delegator, &voter);
+    client.lock_for_vote(&delegator, &id);
+
+    let deadline = client.get_proposal(&id).deadline;
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+
+    let mut delegators = Vec::new(&env);
+    delegators.push_back(delegator.clone());
+    client.vote_with_delegators(&voter, &id, &true, &delegators);
+}
+
+/// A vote cast before the deadline succeeds, and queuing still requires the
+/// deadline to have passed.
+#[test]
+fn test_vote_before_deadline_succeeds_and_queue_requires_deadline() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let voter = Address::generate(&env);
+    mint_tokens(&env, &token, &admin, &voter, 600);
+
+    let deadline = client.get_proposal(&id).deadline;
+    env.ledger().with_mut(|l| l.sequence_number = deadline - 1);
+    client.vote(&voter, &id, &true);
+    assert_eq!(client.get_proposal(&id).yes_votes, 600);
+
+    // Queuing before the deadline must still fail with DeadlineNotReached (#6).
+    let early = client.try_queue_proposal(&id);
+    assert!(early.is_err(), "queue must require the deadline to pass");
+
+    // After the deadline, queuing succeeds.
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+    client.queue_proposal(&id);
+    assert_eq!(client.get_proposal(&id).state, ProposalState::Queued);
+}
+
+// ---------------------------------------------------------------------------
+// #1609 — ProposalCancelled event
+// ---------------------------------------------------------------------------
+
+/// cancel_proposal emits ProposalCancelled with the proposal id and caller.
+#[test]
+fn test_cancel_proposal_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    client.set_voting_delay(&admin, &10);
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    client.cancel_proposal(&admin, &id);
+
+    let events = env.events().all();
+    let expected = (Symbol::new(&env, "ProposalCancelled"), id, admin.clone());
+    assert!(
+        events.iter().any(|e| e.1 == expected),
+        "ProposalCancelled event with proposal id and caller must be emitted"
+    );
+}
+
+/// proposer_cancel_proposal emits ProposalCancelled with the proposal id and caller.
+#[test]
+fn test_proposer_cancel_proposal_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    client.proposer_cancel_proposal(&admin, &id);
+
+    let events = env.events().all();
+    let expected = (Symbol::new(&env, "ProposalCancelled"), id, admin.clone());
+    assert!(
+        events.iter().any(|e| e.1 == expected),
+        "ProposalCancelled event with proposal id and caller must be emitted"
+    );
+}
+
+/// admin_cancel_proposal emits ProposalCancelled with the proposal id and caller.
+#[test]
+fn test_admin_cancel_proposal_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    client.admin_cancel_proposal(&admin, &id);
+
+    let events = env.events().all();
+    let expected = (Symbol::new(&env, "ProposalCancelled"), id, admin.clone());
+    assert!(
+        events.iter().any(|e| e.1 == expected),
+        "ProposalCancelled event with proposal id and caller must be emitted"
+    );
+}
+
+/// No ProposalCancelled event is emitted when cancellation authorization fails.
+#[test]
+fn test_failed_cancel_emits_no_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, token, _) = setup(&env);
+
+    mint_tokens(&env, &token, &admin, &admin, 1_000);
+    let id = create_plain_proposal(&client, &env, &admin);
+
+    let impostor = Address::generate(&env);
+    let result = client.try_proposer_cancel_proposal(&impostor, &id);
+    assert!(result.is_err(), "unauthorized cancel must fail");
+
+    let events = env.events().all();
+    let cancelled = Symbol::new(&env, "ProposalCancelled");
+    assert!(
+        !events.iter().any(|e| e.1.0 == cancelled),
+        "no ProposalCancelled event should be emitted on failed authorization"
+    );
+}

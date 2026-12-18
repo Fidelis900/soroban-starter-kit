@@ -78,10 +78,24 @@ pub fn proposal_cancelled(env: &Env, admin: &Address, proposal_id: u32) {
         .publish((Symbol::new(env, "cancelled"), admin.clone()), proposal_id);
 }
 
+/// Emitted when a proposal is cancelled from any cancel path (issue #1609).
+///
+/// `caller` is the address that invoked the cancellation (admin or proposer).
+pub fn proposal_cancelled_event(env: &Env, proposal_id: u32, caller: &Address) {
+    env.events().publish(
+        (Symbol::new(env, "ProposalCancelled"), caller.clone()),
+        proposal_id,
+    );
+}
+
 /// Emitted when a proposal bond is slashed to the treasury (issue #1106).
 pub fn bond_slashed(env: &Env, proposer: &Address, proposal_id: u32, amount: i128) {
     env.events().publish(
         (Symbol::new(env, "bond_slashed"), proposer.clone()),
+        (proposal_id, amount),
+    );
+}
+
 /// Emitted when the original proposer self-cancels before any votes are cast.
 pub fn proposal_proposer_cancelled(env: &Env, proposer: &Address, proposal_id: u32) {
     env.events().publish(
@@ -108,6 +122,10 @@ pub fn tokens_locked(env: &Env, voter: &Address, proposal_id: u32, amount: i128)
 pub fn bond_refunded(env: &Env, proposer: &Address, proposal_id: u32, amount: i128) {
     env.events().publish(
         (Symbol::new(env, "bond_refunded"), proposer.clone()),
+        (proposal_id, amount),
+    );
+}
+
 /// Emitted when a voter reclaims their locked tokens after the voting window closes.
 pub fn tokens_unlocked(env: &Env, voter: &Address, proposal_id: u32, amount: i128) {
     env.events().publish(
@@ -120,6 +138,8 @@ pub fn tokens_unlocked(env: &Env, voter: &Address, proposal_id: u32, amount: i12
 pub fn quorum_updated(env: &Env, new_quorum_bps: u32) {
     env.events()
         .publish((Symbol::new(env, "quorum_updated"),), new_quorum_bps);
+}
+
 /// Emitted when a token holder delegates their vote to another address.
 pub fn delegated(env: &Env, delegator: &Address, delegatee: &Address) {
     env.events().publish(

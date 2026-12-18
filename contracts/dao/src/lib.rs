@@ -103,7 +103,7 @@ mod storage;
 pub use errors::DaoError;
 pub use storage::{
     ChoiceTally, DataKey, DelegateKey, LockedTokensKey, Proposal, ProposalKey, ProposalPage,
-    ProposalState, ProposalTier, VoteKey, VoteSnapshotKey, VotingType,
+    ProposalState, ProposalTier, VoteKey, VoteReceipt, VoteSnapshotKey, VotingType,
 };
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, paginate};
@@ -509,12 +509,7 @@ mod contract {
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             let vote_key = VoteKey {
                 proposal_id,
@@ -593,6 +588,16 @@ mod contract {
                 .set(&ProposalKey::Proposal(proposal_id), &proposal);
             env.storage().persistent().set(&vote_key, &weight);
 
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: if support { 1 } else { 0 },
+                    weight,
+                },
+            );
+
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             bump_persistent(&env, &vote_key);
             events::voted(&env, &voter, proposal_id, support, weight);
@@ -635,12 +640,7 @@ mod contract {
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             // Validate the choice exists on this proposal.
             let mut found = false;
@@ -736,6 +736,23 @@ mod contract {
             // Also record the vote to prevent double-voting.
             env.storage().persistent().set(&vote_key, &weight);
             bump_persistent(&env, &vote_key);
+
+            // Persist the receipt so the voter can confirm how their weight
+            // was counted (issue #1607).
+            let choice_index = proposal
+                .choices
+                .iter()
+                .position(|c| c == choice)
+                .map_or(0, |i| i as u32);
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: choice_index,
+                    weight,
+                },
+            );
 
             // Keep the proposal's aggregate tally in sync so quorum checks work.
             proposal.yes_votes = proposal
@@ -953,12 +970,7 @@ mod contract {
             if proposal.state != ProposalState::Active {
                 return Err(DaoError::InvalidState);
             }
-            if env.ledger().sequence() < proposal.voting_start {
-                return Err(DaoError::VotingNotStarted);
-            }
-            if env.ledger().sequence() > proposal.deadline {
-                return Err(DaoError::VotingClosed);
-            }
+            Self::require_voting_open(&env, &proposal)?;
 
             let vote_key = VoteKey {
                 proposal_id,
@@ -1060,6 +1072,18 @@ mod contract {
                 .persistent()
                 .set(&ProposalKey::Proposal(proposal_id), &proposal);
             env.storage().persistent().set(&vote_key, &weight);
+
+            // Receipt records the effective weight including delegated weight
+            // at vote time (issue #1607).
+            Self::record_vote_receipt(
+                &env,
+                proposal_id,
+                &voter,
+                VoteReceipt {
+                    choice: if support { 1 } else { 0 },
+                    weight,
+                },
+            );
 
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             bump_persistent(&env, &vote_key);
@@ -1514,6 +1538,23 @@ mod contract {
             Ok(())
         }
 
+        /// Return the recorded vote receipt for `voter` on `proposal_id`
+        /// (issue #1607).
+        ///
+        /// Returns `None` if the voter has not voted on the proposal. The
+        /// receipt records the choice and the effective voting weight
+        /// (including any delegated weight) as counted at vote time.
+        #[must_use]
+        pub fn get_vote_receipt(
+            env: Env,
+            proposal_id: u32,
+            voter: Address,
+        ) -> Option<VoteReceipt> {
+            env.storage()
+                .persistent()
+                .get(&ProposalKey::VoteReceipt(proposal_id, voter))
+        }
+
         /// Cancel a proposal as its original proposer before voting opens (#1321).
         ///
         /// This lets a proposer retract a proposal that contains a mistake before
@@ -1858,6 +1899,7 @@ mod contract {
 
             bump_persistent(&env, &ProposalKey::Proposal(proposal_id));
             events::proposal_proposer_cancelled(&env, &proposer, proposal_id);
+            events::proposal_cancelled(&env, &proposer, proposal_id);
 
             Ok(())
         }
@@ -2014,6 +2056,31 @@ mod contract {
                 return Err(DaoError::NotInitialized);
             }
             Ok(())
+        }
+
+        /// Shared voting-window check used by all vote entry points
+        /// (issue #1608). Rejects votes before voting starts and after the
+        /// proposal deadline with the existing errors.
+        fn require_voting_open(env: &Env, proposal: &Proposal) -> Result<(), DaoError> {
+            if env.ledger().sequence() < proposal.voting_start {
+                return Err(DaoError::VotingNotStarted);
+            }
+            if env.ledger().sequence() > proposal.deadline {
+                return Err(DaoError::VotingClosed);
+            }
+            Ok(())
+        }
+
+        /// Persist a vote receipt for `voter` on `proposal_id` (issue #1607).
+        fn record_vote_receipt(
+            env: &Env,
+            proposal_id: u32,
+            voter: &Address,
+            receipt: VoteReceipt,
+        ) {
+            let key = ProposalKey::VoteReceipt(proposal_id, voter.clone());
+            env.storage().persistent().set(&key, &receipt);
+            bump_persistent(env, &key);
         }
 
         /// Transfer `proposal.bond_amount` from the DAO contract to the admin
