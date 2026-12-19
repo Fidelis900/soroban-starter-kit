@@ -35,6 +35,31 @@ fn get_instance<T: soroban_sdk::TryFromVal<soroban_sdk::Env, soroban_sdk::Val>>(
 
 /// A campaign is considered failed once the deadline has passed and the
 /// total raised is below the soft cap (which equals the funding goal).
+/// Reject pledges once the ledger has moved past the campaign deadline.
+///
+/// Reads the *current* deadline, so a successful `extend_deadline` call
+/// keeps funding open up to the new deadline. Pledges already recorded are
+/// not touched.
+fn ensure_pledging_open(env: &Env) -> Result<(), CrowdfundError> {
+    let deadline: u32 = get_instance(env, &DataKey::Deadline)?;
+    if env.ledger().sequence() > deadline {
+        return Err(CrowdfundError::CampaignExpired);
+    }
+    Ok(())
+}
+
+/// Increment the total number of pledges recorded across all pledge paths.
+fn increment_pledge_count(env: &Env) {
+    let count: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::PledgeCount)
+        .unwrap_or(0);
+    env.storage()
+        .instance()
+        .set(&DataKey::PledgeCount, &count.saturating_add(1));
+}
+
 fn campaign_failed(env: &Env, deadline: u32, soft_cap: i128, total_raised: i128) -> bool {
     env.ledger().sequence() >= deadline && total_raised < soft_cap
 }
@@ -161,7 +186,7 @@ mod contract {
         /// # Errors
         ///
         /// - [`CrowdfundError::NotInitialized`] if not set up.
-        /// - [`CrowdfundError::DeadlinePassed`] if the deadline has passed.
+        /// - [`CrowdfundError::CampaignExpired`] if the deadline has passed.
         /// - [`CrowdfundError::InvalidAmount`] if `amount` <= 0.
         /// - [`CrowdfundError::PledgeCapExceeded`] if this pledge would push the
         ///   pledger's cumulative total above `max_pledge_per_address`.
@@ -178,10 +203,7 @@ mod contract {
                 return Err(CrowdfundError::InvalidAmount);
             }
 
-            let deadline: u32 = get_instance(&env, &DataKey::Deadline)?;
-            if env.ledger().sequence() > deadline {
-                return Err(CrowdfundError::CampaignExpired);
-            }
+            ensure_pledging_open(&env)?;
 
             let cancelled: bool = get_instance(&env, &DataKey::Cancelled)?;
             if cancelled {
@@ -280,6 +302,7 @@ mod contract {
                 &amount,
             );
 
+            increment_pledge_count(&env);
             bump_instance(&env);
             events::pledged(&env, &pledger, amount, new_total);
             Ok(())
@@ -857,6 +880,17 @@ mod contract {
             Ok(())
         }
 
+        /// Total number of successful pledges made through `pledge` and
+        /// `pledge_with_token`. Each call counts once, including repeat
+        /// pledges from the same address. Returns `0` before the first pledge.
+        #[must_use]
+        pub fn pledge_count(env: Env) -> u32 {
+            env.storage()
+                .instance()
+                .get(&DataKey::PledgeCount)
+                .unwrap_or(0)
+        }
+
         /// Query reward perk eligibility for a pledger.
         ///
         /// # Returns
@@ -877,7 +911,7 @@ mod contract {
         ///
         /// - [`CrowdfundError::TokenNotWhitelisted`] if token not in whitelist.
         /// - [`CrowdfundError::InvalidTokenPrice`] if oracle price invalid.
-        /// - [`CrowdfundError::DeadlinePassed`] if the deadline has passed.
+        /// - [`CrowdfundError::CampaignExpired`] if the deadline has passed.
         /// - [`CrowdfundError::InvalidAmount`] if `amount` <= 0.
         pub fn pledge_with_token(
             env: Env,
@@ -889,10 +923,7 @@ mod contract {
                 return Err(CrowdfundError::InvalidAmount);
             }
 
-            let deadline: u32 = get_instance(&env, &DataKey::Deadline)?;
-            if env.ledger().sequence() > deadline {
-                return Err(CrowdfundError::DeadlinePassed);
-            }
+            ensure_pledging_open(&env)?;
 
             pledger.require_auth();
 
@@ -957,6 +988,7 @@ mod contract {
                 &amount,
             );
 
+            increment_pledge_count(&env);
             bump_instance(&env);
             events::pledged(&env, &pledger, value_in_common_unit, new_total);
             Ok(())

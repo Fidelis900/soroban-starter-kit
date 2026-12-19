@@ -38,6 +38,8 @@ pub enum DataKey {
     OracleAddress,
     /// Off-chain identity verification hash / credential from an approved KYC oracle.
     KycHash,
+    /// Total number of successful pledges across `pledge` and `pledge_with_token`.
+    PledgeCount,
 }
 
 #[contracttype]

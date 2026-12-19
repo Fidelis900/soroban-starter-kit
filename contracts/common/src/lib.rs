@@ -624,21 +624,43 @@ where
 ///
 /// # Examples
 ///
-/// ```ignore
+/// Paginate a vector-backed list. The cursor is the index into the vector:
+/// `advance` steps to the next index and returns `None` past the last element,
+/// and `fetch` loads the item at that index (returning `None` would skip it).
+///
+/// ```
 /// use soroban_common::{Page, paginate};
-/// use soroban_sdk::Env;
+/// use soroban_sdk::{Env, Vec, vec};
 ///
 /// let env = Env::default();
-/// // Enumerate u64 IDs 0..next_id, return active ones.
-/// let next_id: u64 = 20;
-/// let page: Page<u64, u64> = paginate(
-///     &env,
-///     /* cursor  */ 0u64,
-///     /* limit   */ 10,
-///     /* max     */ 50,
-///     /* advance */ |c| if c + 1 < next_id { Some(c + 1) } else { None },
-///     /* fetch   */ |c| if c % 2 == 0 { Some(c) } else { None },
-/// );
+/// let list: Vec<u64> = vec![&env, 10, 20, 30, 40, 50];
+/// let len = list.len();
+///
+/// let advance = |c: u32| if c + 1 < len { Some(c + 1) } else { None };
+/// let fetch = |c: u32| list.get(c);
+///
+/// // First page: start at cursor 0, page size 2.
+/// let first: Page<u64, u32> = paginate(&env, 0u32, 2, 50, advance, fetch);
+/// assert_eq!(first.items, vec![&env, 10, 20]);
+/// assert_eq!(first.next_cursor, Some(2)); // resume at index 2
+///
+/// // Continue from the returned cursor.
+/// let second: Page<u64, u32> =
+///     paginate(&env, first.next_cursor.unwrap(), 2, 50, advance, fetch);
+/// assert_eq!(second.items, vec![&env, 30, 40]);
+///
+/// // Last page: the list is exhausted, so there is no next cursor.
+/// let last: Page<u64, u32> =
+///     paginate(&env, second.next_cursor.unwrap(), 2, 50, advance, fetch);
+/// assert_eq!(last.items, vec![&env, 50]);
+/// assert_eq!(last.next_cursor, None);
+///
+/// // Bounds: `limit` is clamped to `[1, max_page_size]`, so a limit of 0
+/// // still yields one item and a limit above the max is capped.
+/// let clamped_low: Page<u64, u32> = paginate(&env, 0u32, 0, 50, advance, fetch);
+/// assert_eq!(clamped_low.items.len(), 1);
+/// let clamped_high: Page<u64, u32> = paginate(&env, 0u32, 100, 3, advance, fetch);
+/// assert_eq!(clamped_high.items.len(), 3);
 /// ```
 pub fn paginate<T, C, AdvanceFn, FetchFn>(
     env: &Env,
@@ -932,6 +954,18 @@ impl Drop for ReentrancyGuard<'_> {
 /// Convenience wrapper around [`ReentrancyGuard::enter`] for callers that do
 /// not need to hold the guard across statements.
 ///
+/// # Guard ordering
+///
+/// Enter the guard **before** validation, as the first statement of the
+/// entry point (after `require_auth`), and run validation, effects and
+/// interactions inside `f`. This keeps every call site consistent and means
+/// a reentrant call is rejected before it can observe or act on state.
+///
+/// The guard is released by [`Drop`] when `f` returns, so early `return`s,
+/// `?` and `Err` results inside `f` can never leave the flag set. Use
+/// [`try_with_guard`] when the entry point returns a `Result` and reentrancy
+/// should map to a contract error instead of a panic.
+///
 /// # Panics
 ///
 /// Panics with `"reentrancy detected"` if the guard is already held.
@@ -948,6 +982,27 @@ impl Drop for ReentrancyGuard<'_> {
 /// ```
 pub fn with_guard<R>(env: &Env, f: impl FnOnce() -> R) -> R {
     let _guard = ReentrancyGuard::enter(env);
+    f()
+}
+
+/// Fallible variant of [`with_guard`] for entry points that return `Result`.
+///
+/// Returns `Err(on_reentry)` if the guard is already held. Otherwise runs `f`
+/// and returns its result; the guard is released on both `Ok` and `Err`
+/// (including early returns via `?` inside `f`). See [`with_guard`] for the
+/// required ordering.
+///
+/// # Errors
+///
+/// `on_reentry` if the guard is already held, otherwise whatever `f` returns.
+pub fn try_with_guard<T, E>(
+    env: &Env,
+    on_reentry: E,
+    f: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let Ok(_guard) = ReentrancyGuard::try_enter(env) else {
+        return Err(on_reentry);
+    };
     f()
 }
 
