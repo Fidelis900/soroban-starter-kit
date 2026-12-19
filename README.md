@@ -60,6 +60,7 @@ just --list
 | **Lottery** | Verifiable on-chain lottery with commit-reveal randomness | Raffles, fair draws, decentralised prize distribution | ✅ Complete |
 | **Auction** ([docs](docs/auction.md)) | English and Dutch auctions with NFT escrow, reserve pricing, and instant settlement | NFT sales, token sales, liquidations, price discovery | ✅ Complete |
 | **Ballot** ([docs](docs/ballot.md)) | Multi-choice ballot with plain, whitelisted, quadratic, commit–reveal, and ranked voting | Governance votes, polls, DAO decisions | ✅ Complete |
+| **Airdrop** ([docs](docs/airdrop.md)) | Merkle-proof airdrop with allocation tiers, time decay, vesting, rate limits, KYC gates, and governance epochs | Token distributions, community incentives, phased campaigns | ✅ Complete |
 
 ### Token Contract Features
 - **Standard Interface**: Full Soroban token compatibility
