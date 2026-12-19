@@ -527,6 +527,7 @@ mod contract {
             admin.require_auth();
 
             if config.decay_step_ledgers == 0
+                || config.full_window_ledgers == 0
                 || config.floor_bps > BPS_DENOMINATOR as u32
                 || config.decay_bps_per_step > BPS_DENOMINATOR as u32
             {

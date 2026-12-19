@@ -477,6 +477,42 @@ fn invalid_decay_config_is_rejected() {
         client.try_set_decay_config(&treasury, &config),
         Err(Ok(AirdropError::InvalidDecayConfig))
     );
+
+    let zero_window_config = DecayConfig {
+        start_ledger: 0,
+        full_window_ledgers: 0,
+        decay_step_ledgers: 10,
+        decay_bps_per_step: 100,
+        floor_bps: 5_000,
+    };
+    assert_eq!(
+        client.try_set_decay_config(&treasury, &zero_window_config),
+        Err(Ok(AirdropError::InvalidDecayConfig))
+    );
+
+    let invalid_step_bps = DecayConfig {
+        start_ledger: 0,
+        full_window_ledgers: 10,
+        decay_step_ledgers: 10,
+        decay_bps_per_step: 10_001,
+        floor_bps: 5_000,
+    };
+    assert_eq!(
+        client.try_set_decay_config(&treasury, &invalid_step_bps),
+        Err(Ok(AirdropError::InvalidDecayConfig))
+    );
+
+    let invalid_floor_bps = DecayConfig {
+        start_ledger: 0,
+        full_window_ledgers: 10,
+        decay_step_ledgers: 10,
+        decay_bps_per_step: 100,
+        floor_bps: 10_001,
+    };
+    assert_eq!(
+        client.try_set_decay_config(&treasury, &invalid_floor_bps),
+        Err(Ok(AirdropError::InvalidDecayConfig))
+    );
 }
 
 // ---------------------------------------------------------------------------
