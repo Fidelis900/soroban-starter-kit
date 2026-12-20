@@ -30,6 +30,33 @@ pub fn bid_cancelled(env: &Env, listing_id: u64, bidder: &Address, refunded_amou
     );
 }
 
+/// Payload of the `OfferCancelled` event (issue #1627), emitted when an offer
+/// or collection offer is cancelled by its maker.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfferCancelled {
+    /// The cancelled offer's id.
+    pub offer_id: u64,
+    /// The maker who cancelled the offer.
+    pub maker: Address,
+    /// The collection (NFT contract) the offer targeted.
+    pub collection: Address,
+}
+
+/// Emitted when an offer or collection offer is cancelled.
+/// Topics: (Symbol, Address) — `OfferCancelled`, maker
+/// Data: [`OfferCancelled`]
+pub fn offer_cancelled(env: &Env, offer_id: u64, maker: &Address, collection: &Address) {
+    env.events().publish(
+        (Symbol::new(env, "OfferCancelled"), maker.clone()),
+        OfferCancelled {
+            offer_id,
+            maker: maker.clone(),
+            collection: collection.clone(),
+        },
+    );
+}
+
 use crate::storage::SaleSplit;
 
 pub fn listed(env: &Env, listing_id: u64, seller: &Address, price: i128) {
@@ -68,20 +95,6 @@ pub fn offer_accepted(env: &Env, listing_id: u64, buyer: &Address, amount: i128)
     );
 }
 
-pub fn dutch_listed(
-    env: &Env,
-    listing_id: u64,
-    seller: &Address,
-    starting_price: i128,
-    reserve_price: i128,
-    duration: u64,
-) {
-    env.events().publish(
-        (Symbol::new(env, "dutch_listed"), listing_id),
-        (seller.clone(), starting_price, reserve_price, duration),
-    );
-}
-
 pub fn platform_fee_set(env: &Env, fee_bps: u32, recipient: &Address) {
     env.events().publish(
         (Symbol::new(env, "platform_fee_set"),),
@@ -94,11 +107,6 @@ pub fn sale_split(env: &Env, listing_id: u64, split: &SaleSplit) {
         (Symbol::new(env, "sale_split"), listing_id),
         (split.seller_amount, split.creator_royalty, split.platform_fee),
     );
-}
-
-pub fn offer_cancelled(env: &Env, listing_id: u64, buyer: &Address) {
-    env.events()
-        .publish((Symbol::new(env, "offer_cancelled"), listing_id), buyer.clone());
 }
 
 pub fn offer_refunded(env: &Env, listing_id: u64, buyer: &Address, amount: i128) {
@@ -184,9 +192,10 @@ pub fn collection_offer_accepted(
     );
 }
 
-pub fn collection_offer_cancelled(env: &Env, offer_id: u64, buyer: &Address) {
+pub fn collection_offer_cancelled(env: &Env, offer_id: u64, buyer: &Address, collection: &Address) {
     env.events()
         .publish((Symbol::new(env, "coll_offer_cancelled"), offer_id), buyer.clone());
+    offer_cancelled(env, offer_id, buyer, collection);
 }
 
 pub fn royalty_splits_set(env: &Env, admin: &Address, total_bps: u32) {

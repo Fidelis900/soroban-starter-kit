@@ -51,6 +51,15 @@ pub enum MarketplaceError {
     OfferNotExpired = 31,
 }
 
+impl MarketplaceError {
+    /// Returns `true` when this error signals a rejected listing price
+    /// (e.g. a non-positive price passed to `list`, `list_dutch`, or
+    /// `list_batch`).
+    pub fn is_invalid_price(&self) -> bool {
+        matches!(self, MarketplaceError::InvalidPrice)
+    }
+}
+
 /// Name used by the issue tracker and external integrations for this contract's
 /// error type.
 pub type ContractError = MarketplaceError;

@@ -49,6 +49,7 @@ pub use errors::MarketplaceError;
 pub use storage::{DataKey, DutchAuction, Listing, ListingEntry, ListingPage, SaleSplit};
 pub use errors::{ContractError, MarketplaceError};
 pub use events::BidCancelled;
+pub use events::OfferCancelled;
 pub use storage::{
     BundleListing, CollectionOffer, DataKey, DutchConfig, Listing, ListingEntry, ListingPage,
     ListingParams, ListingType, Offer,
@@ -455,6 +456,9 @@ mod contract {
             price: i128,
             payment_token: Address,
         ) -> Result<u64, MarketplaceError> {
+            if price <= 0 {
+                return Err(MarketplaceError::InvalidPrice);
+            }
             seller.require_auth();
             Self::list_impl(
                 &env,
@@ -496,6 +500,9 @@ mod contract {
             end_ledger: u32,
             payment_token: Address,
         ) -> Result<u64, MarketplaceError> {
+            if start_price <= 0 || end_price <= 0 {
+                return Err(MarketplaceError::InvalidPrice);
+            }
             seller.require_auth();
             Self::list_dutch_impl(
                 &env,
@@ -867,31 +874,15 @@ mod contract {
             bump_bundle(&env, bundle_id);
             bump_instance(&env);
 
-            let split = Self::compute_sale_split(&env, &listing, price)?;
-            Self::disburse(&env, &payment_token, &buyer, &listing.seller, &split);
-            events::sale_split(&env, listing_id, &split);
-            // Pay the seller (minus royalty) and royalty recipients.
-            let royalties = Self::resolve_royalty(
+            // Shared settlement: creator royalty, platform fee, and seller remainder.
+            let split = Self::compute_sale_split_for(
                 &env,
                 &bundle.nft_contract,
                 bundle.token_ids.get(0).unwrap_or(0),
                 bundle.total_price,
-                Self::fee_discount_bps(&env, &bundle.seller),
-            );
-            let mut royalty_total: i128 = 0;
-            for (_, amount) in royalties.iter() {
-                royalty_total = royalty_total.saturating_add(amount);
-            }
-            #[allow(clippy::arithmetic_side_effects)]
-            let seller_amount = bundle.total_price - royalty_total;
-
-            let tok = token::Client::new(&env, &bundle.payment_token);
-            tok.transfer(&buyer, &bundle.seller, &seller_amount);
-            for (recipient, amount) in royalties.iter() {
-                if amount > 0 {
-                    tok.transfer(&buyer, &recipient, &amount);
-                }
-            }
+            )?;
+            Self::disburse(&env, &bundle.payment_token, &buyer, &bundle.seller, &split);
+            events::sale_split(&env, bundle_id, &split);
 
             // Transfer every NFT to the buyer. Any failure reverts the whole call.
             for token_id in bundle.token_ids.iter() {
@@ -1042,6 +1033,11 @@ mod contract {
             items: Vec<ListingParams>,
         ) -> Result<Vec<u64>, MarketplaceError> {
             Self::check_batch_len(items.len())?;
+            for params in items.iter() {
+                if params.price <= 0 {
+                    return Err(MarketplaceError::InvalidPrice);
+                }
+            }
             seller.require_auth();
 
             let mut ids = Vec::new(&env);
@@ -1810,6 +1806,12 @@ mod contract {
 
             events::offer_cancelled(&env, listing_id, &buyer);
             events::bid_cancelled(&env, listing_id, &buyer, offer.amount);
+            events::offer_cancelled_audit(
+                &env,
+                listing_id,
+                &buyer,
+                &listing.nft_contract,
+            );
             Ok(())
         }
 
@@ -2120,6 +2122,7 @@ mod contract {
             );
 
             events::collection_offer_cancelled(&env, offer_id, &buyer);
+            events::offer_cancelled_audit(&env, offer_id, &buyer, &offer.nft_contract);
             Ok(())
         }
 
@@ -2494,8 +2497,25 @@ mod contract {
             listing: &Listing,
             sale_price: i128,
         ) -> Result<SaleSplit, MarketplaceError> {
+            Self::compute_sale_split_for(
+                env,
+                &listing.nft_contract,
+                listing.token_id,
+                sale_price,
+            )
+        }
+
+        /// Shared settlement calculation used by every purchase path (`buy`,
+        /// `buy_bundle`, `accept_offer`, `accept_collection_offer`): creator
+        /// royalty, platform fee, and the seller remainder.
+        fn compute_sale_split_for(
+            env: &Env,
+            nft_contract: &Address,
+            token_id: u32,
+            sale_price: i128,
+        ) -> Result<SaleSplit, MarketplaceError> {
             let (creator_royalty, creator) =
-                Self::resolve_royalty(env, &listing.nft_contract, listing.token_id, sale_price)?;
+                Self::resolve_royalty(env, nft_contract, token_id, sale_price)?;
 
             let platform: Option<Address> =
                 env.storage().instance().get(&DataKey::PlatformFeeRecipient);
@@ -2605,6 +2625,9 @@ mod contract {
 
         /// Pay `price` from `payer` — the seller's share to `seller` and royalties to their
         /// recipients — then transfer `token_id` of `nft_contract` from `seller` to `nft_recipient`.
+        ///
+        /// Delegates the fee/royalty math to [`Self::compute_sale_split_for`] so every
+        /// purchase path shares one settlement calculation.
         #[allow(clippy::too_many_arguments)]
         fn settle_sale(
             env: &Env,
@@ -2616,24 +2639,16 @@ mod contract {
             token_id: u32,
             price: i128,
         ) {
-            // Apply any staker fee discount to the marketplace royalty portion.
-            let discount_bps = Self::fee_discount_bps(env, seller);
-            let royalties =
-                Self::resolve_royalty(env, nft_contract, token_id, price, discount_bps);
-            let mut royalty_total: i128 = 0;
-            for (_, amount) in royalties.iter() {
-                royalty_total = royalty_total.saturating_add(amount);
-            }
-            #[allow(clippy::arithmetic_side_effects)]
-            let seller_amount = price - royalty_total;
-
-            let tok = token::Client::new(env, payment_token);
-            tok.transfer(payer, seller, &seller_amount);
-            for (recipient, amount) in royalties.iter() {
-                if amount > 0 {
-                    tok.transfer(payer, &recipient, &amount);
-                }
-            }
+            let split = Self::compute_sale_split_for(env, nft_contract, token_id, price)
+                .unwrap_or_else(|_| SaleSplit {
+                    sale_price: price,
+                    creator_royalty: 0,
+                    creator: seller.clone(),
+                    platform_fee: 0,
+                    platform: None,
+                    seller_amount: price,
+                });
+            Self::disburse(env, payment_token, payer, seller, &split);
 
             // Transfer the NFT from seller to the buyer.
             NftClient::new(env, nft_contract).transfer_from(

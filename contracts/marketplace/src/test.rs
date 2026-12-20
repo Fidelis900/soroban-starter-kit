@@ -1835,3 +1835,268 @@ fn test_first_offer_bypasses_increment() {
     t.client.make_offer(&t.buyer, &id, &1i128, &expiry);
     assert_eq!(t.client.get_offer(&id, &t.buyer), Some(1));
 }
+
+// ---------------------------------------------------------------------------
+// #1627 – OfferCancelled event emitted from both cancel paths
+// ---------------------------------------------------------------------------
+
+/// Collect all `OfferCancelled` events emitted by the marketplace contract.
+fn offer_cancelled_events(env: &Env, marketplace: &Address) -> Vec<(u64, Address, Address)> {
+    use soroban_sdk::testutils::Events as _;
+    let mut out = Vec::new(env);
+    for event in env.events().all().iter() {
+        if event.0 != *marketplace {
+            continue;
+        }
+        let topics = event.1;
+        if topics.len() != 2 {
+            continue;
+        }
+        let topic0: soroban_sdk::Symbol = match topics.get(0).unwrap().try_into_val(env) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if topic0 != soroban_sdk::Symbol::new(env, "OfferCancelled") {
+            continue;
+        }
+        let data: (u64, Address, Address) = match event.2.try_into_val(env) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        out.push_back(data);
+    }
+    out
+}
+
+#[test]
+fn test_cancel_offer_emits_offer_cancelled() {
+    let env = Env::default();
+    let t = setup(&env);
+    let id = t.client.list(&t.seller, &t.nft, &1u32, &1_000i128, &t.token);
+    let expiry = env.ledger().sequence() + 100;
+    t.client.make_offer(&t.buyer, &id, &500i128, &expiry);
+
+    t.client.cancel_offer(&t.buyer, &id);
+
+    let events = offer_cancelled_events(&env, &t.marketplace);
+    assert_eq!(events.len(), 1, "exactly one OfferCancelled event");
+    let (offer_id, maker, collection) = events.get(0).unwrap();
+    assert_eq!(offer_id, id);
+    assert_eq!(maker, t.buyer);
+    assert_eq!(collection, t.nft);
+}
+
+#[test]
+fn test_cancel_collection_offer_emits_offer_cancelled() {
+    let env = Env::default();
+    let t = setup(&env);
+    let offer_id = t.client.make_collection_offer(
+        &t.buyer,
+        &t.nft,
+        &600i128,
+        &(env.ledger().sequence() + 100),
+    );
+
+    t.client.cancel_collection_offer(&t.buyer, &offer_id);
+
+    let events = offer_cancelled_events(&env, &t.marketplace);
+    assert_eq!(events.len(), 1, "exactly one OfferCancelled event");
+    let (id, maker, collection) = events.get(0).unwrap();
+    assert_eq!(id, offer_id);
+    assert_eq!(maker, t.buyer);
+    assert_eq!(collection, t.nft);
+}
+
+#[test]
+fn test_failed_offer_cancel_emits_no_event() {
+    let env = Env::default();
+    let t = setup(&env);
+    let id = t.client.list(&t.seller, &t.nft, &1u32, &1_000i128, &t.token);
+    let expiry = env.ledger().sequence() + 100;
+    t.client.make_offer(&t.buyer, &id, &500i128, &expiry);
+
+    let other = Address::generate(&env);
+    let res = t.client.try_cancel_offer(&other, &id);
+    assert!(res.is_err());
+    assert_eq!(offer_cancelled_events(&env, &t.marketplace).len(), 0);
+
+    let offer_id = t.client.make_collection_offer(
+        &t.buyer,
+        &t.nft,
+        &600i128,
+        &(env.ledger().sequence() + 100),
+    );
+    let res = t.client.try_cancel_collection_offer(&other, &offer_id);
+    assert!(res.is_err());
+    assert_eq!(offer_cancelled_events(&env, &t.marketplace).len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// #1628 – listing price validation in all list paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_list_rejects_non_positive_prices() {
+    let env = Env::default();
+    let t = setup(&env);
+    for price in [0i128, -1i128, -1_000i128] {
+        let res = t.client.try_list(&t.seller, &t.nft, &1u32, &price, &t.token);
+        assert!(res.is_err(), "list should reject price {price}");
+    }
+    // Positive price still accepted and existing listing remains valid.
+    let id = t.client.list(&t.seller, &t.nft, &1u32, &1i128, &t.token);
+    let listing = t.client.get_listing(&id).expect("listing");
+    assert!(listing.active);
+    assert_eq!(listing.price, 1);
+}
+
+#[test]
+fn test_list_dutch_rejects_non_positive_prices() {
+    let env = Env::default();
+    let t = setup(&env);
+    let start = env.ledger().sequence();
+    let end = start + 100;
+
+    for (start_price, end_price) in [
+        (0i128, 0i128),
+        (1_000i128, 0i128),
+        (1_000i128, -10i128),
+        (-1i128, -10i128),
+    ] {
+        let res = t.client.try_list_dutch(
+            &t.seller,
+            &t.nft,
+            &1u32,
+            &start_price,
+            &end_price,
+            &start,
+            &end,
+            &t.token,
+        );
+        assert!(
+            res.is_err(),
+            "list_dutch should reject start={start_price} end={end_price}"
+        );
+    }
+
+    // Positive prices accepted.
+    let id = t.client.list_dutch(
+        &t.seller,
+        &t.nft,
+        &1u32,
+        &1_000i128,
+        &100i128,
+        &start,
+        &end,
+        &t.token,
+    );
+    assert!(t.client.get_listing(&id).expect("listing").active);
+}
+
+#[test]
+fn test_list_batch_rejects_non_positive_prices() {
+    let env = Env::default();
+    let t = setup(&env);
+    mint_and_approve(&t, 2);
+
+    for bad_price in [0i128, -5i128] {
+        let mut items = Vec::new(&env);
+        items.push_back(ListingParams {
+            nft_contract: t.nft.clone(),
+            token_id: 1,
+            price: 100,
+            payment_token: t.token.clone(),
+            expires_at: None,
+        });
+        items.push_back(ListingParams {
+            nft_contract: t.nft.clone(),
+            token_id: 2,
+            price: bad_price,
+            payment_token: t.token.clone(),
+            expires_at: None,
+        });
+        let res = t.client.try_list_batch(&t.seller, &items);
+        assert!(res.is_err(), "list_batch should reject price {bad_price}");
+    }
+
+    // Positive prices accepted.
+    let mut items = Vec::new(&env);
+    items.push_back(ListingParams {
+        nft_contract: t.nft.clone(),
+        token_id: 1,
+        price: 100,
+        payment_token: t.token.clone(),
+        expires_at: None,
+    });
+    items.push_back(ListingParams {
+        nft_contract: t.nft.clone(),
+        token_id: 2,
+        price: 200,
+        payment_token: t.token.clone(),
+        expires_at: None,
+    });
+    let ids = t.client.list_batch(&t.seller, &items);
+    assert_eq!(ids.len(), 2);
+    for id in ids.iter() {
+        assert!(t.client.get_listing(&id).expect("listing").active);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #1630 – shared settlement math across all buy paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_settlement_payouts_identical_across_buy_paths() {
+    let env = Env::default();
+    let t = setup(&env);
+    let platform = enable_platform_fee(&t, 500);
+    mint_and_approve(&t, 2);
+    mint_and_approve(&t, 3);
+
+    let price = 1_000i128;
+
+    // Direct buy.
+    let direct_id = t.client.list(&t.seller, &t.nft, &1u32, &price, &t.token);
+    let before = balances(&t, &t.royalty_recipient, &platform);
+    t.client.buy(&t.buyer, &direct_id);
+    let after = balances(&t, &t.royalty_recipient, &platform);
+    let direct = [
+        after[0] - before[0],
+        after[1] - before[1],
+        after[2] - before[2],
+    ];
+
+    // Bundle buy of a single NFT at the same price.
+    let bundle_id = t.client.create_bundle_listing(
+        &t.seller,
+        &t.nft,
+        &soroban_sdk::vec![&env, 2u32],
+        &price,
+        &t.token,
+    );
+    let before = balances(&t, &t.royalty_recipient, &platform);
+    t.client.buy_bundle(&t.buyer, &bundle_id);
+    let after = balances(&t, &t.royalty_recipient, &platform);
+    let bundle = [
+        after[0] - before[0],
+        after[1] - before[1],
+        after[2] - before[2],
+    ];
+
+    // Offer accept at the same price.
+    let offer_listing = t.client.list(&t.seller, &t.nft, &3u32, &price, &t.token);
+    t.client.make_offer(&t.buyer, &offer_listing, &price, &(env.ledger().sequence() + 100));
+    let before = balances(&t, &t.royalty_recipient, &platform);
+    t.client.accept_offer(&t.seller, &offer_listing, &t.buyer);
+    let after = balances(&t, &t.royalty_recipient, &platform);
+    let offer = [
+        after[0] - before[0],
+        after[1] - before[1],
+        after[2] - before[2],
+    ];
+
+    assert_eq!(direct, [925, 25, 50], "direct buy split");
+    assert_eq!(bundle, direct, "bundle buy must match direct buy");
+    assert_eq!(offer, direct, "offer accept must match direct buy");
+}
