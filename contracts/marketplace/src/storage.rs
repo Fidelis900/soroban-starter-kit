@@ -87,6 +87,11 @@ pub struct SaleSplit {
     MinCounterOfferBps,
     /// Highest offer amount seen on a listing, for the counter-offer check (persistent).
     HighestOffer(u64),
+    /// Number of currently active listings (instance).
+    ///
+    /// Incremented whenever a listing is created (single, batch, or bundle)
+    /// and decremented when a listing is delisted, cancelled, or sold.
+    ListingCount,
 }
 
 /// Pricing model of a listing.

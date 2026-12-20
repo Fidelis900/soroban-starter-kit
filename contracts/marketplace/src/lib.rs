@@ -271,6 +271,9 @@ mod contract {
             env.storage().instance().set(&DataKey::NextListingId, &0u64);
             env.storage()
                 .instance()
+                .set(&DataKey::ListingCount, &0u64);
+            env.storage()
+                .instance()
                 .set(&DataKey::WhitelistEnabled, &false);
             Self::write_token_allowed(&env, &payment_token, true);
             bump_instance(&env);
@@ -566,6 +569,7 @@ mod contract {
             env.storage()
                 .instance()
                 .set(&DataKey::NextListingId, &(id + 1));
+            Self::increment_listing_count(env);
             bump_listing(env, id);
             bump_instance(env);
 
@@ -575,7 +579,10 @@ mod contract {
 
         /// Set the platform fee taken on every sale. Admin only.
         ///
-        /// `fee_bps` is in basis points (0 disables the fee, 10 000 = 100 %).
+        /// `fee_bps` is in basis points (0 disables the fee, 10 000 = 100 %). Values
+        /// above 10 000 are rejected so the fee can never exceed the sale price
+        /// (issue #1626). Existing listings are unaffected: the fee is applied only
+        /// when a sale is settled.
         ///
         /// # Errors
         ///
@@ -596,7 +603,7 @@ mod contract {
             if admin != stored_admin {
                 return Err(MarketplaceError::NotAuthorized);
             }
-            if fee_bps > 10_000 {
+            if fee_bps > u32::try_from(BPS_DENOMINATOR).unwrap_or(u32::MAX) {
                 return Err(MarketplaceError::InvalidPlatformFee);
             }
 
@@ -1105,6 +1112,7 @@ mod contract {
             env.storage()
                 .instance()
                 .set(&DataKey::NextListingId, &next_id);
+            Self::increment_listing_count(env);
             bump_listing(env, id);
             bump_instance(env);
 
@@ -1255,6 +1263,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::Listing(listing_id), &listing);
+            Self::decrement_listing_count(env);
             bump_listing(env, listing_id);
             bump_instance(env);
 
@@ -1379,6 +1388,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::Listing(listing_id), &listing);
+            Self::decrement_listing_count(env);
             bump_listing(env, listing_id);
             bump_instance(env);
 
@@ -1428,6 +1438,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::Listing(listing_id), &listing);
+            Self::decrement_listing_count(&env);
             bump_instance(&env);
 
             events::swept(&env, listing_id, &seller);
@@ -1468,6 +1479,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::Listing(listing_id), &listing);
+            Self::decrement_listing_count(&env);
             bump_listing(&env, listing_id);
             bump_instance(&env);
 
@@ -1742,6 +1754,7 @@ mod contract {
                 .persistent()
                 .set(&DataKey::Listing(listing_id), &listing);
             env.storage().persistent().remove(&offer_key);
+            Self::decrement_listing_count(&env);
             bump_instance(&env);
 
             // The escrowed funds are paid out by the marketplace itself.
@@ -2202,6 +2215,22 @@ mod contract {
                 .get(&DataKey::Listing(listing_id))
         }
 
+        /// Return the number of currently active listings (issue #1625).
+        ///
+        /// The count is maintained incrementally: it increases whenever a listing is
+        /// created (`list`, `list_with_expiry`, `list_with_expiration`, `list_dutch`,
+        /// `list_batch`) and decreases whenever an active listing is closed by a sale
+        /// (`buy`, `buy_listing`, `buy_batch`, `accept_offer`), a cancellation
+        /// (`cancel`, `cancel_batch`), an expiry sweep (`sweep_expired`), or
+        /// invalidation (`invalidate_listing`). It lets UIs show a pagination total
+        /// without loading every listing.
+        pub fn get_listing_count(env: Env) -> u64 {
+            env.storage()
+                .instance()
+                .get(&DataKey::ListingCount)
+                .unwrap_or(0)
+        }
+
         /// Return the escrowed offer from `buyer` on `listing_id`, or `None` if none exists.
         pub fn get_offer(env: Env, listing_id: u64, buyer: Address) -> Option<Offer> {
             env.storage()
@@ -2291,6 +2320,30 @@ mod contract {
                 .instance()
                 .get(&DataKey::Admin)
                 .ok_or(MarketplaceError::NotInitialized)
+        }
+
+        /// Increment the active-listing counter, saturating at `u64::MAX`.
+        fn increment_listing_count(env: &Env) {
+            let count: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::ListingCount)
+                .unwrap_or(0);
+            env.storage()
+                .instance()
+                .set(&DataKey::ListingCount, &count.saturating_add(1));
+        }
+
+        /// Decrement the active-listing counter, guarding against underflow.
+        fn decrement_listing_count(env: &Env) {
+            let count: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::ListingCount)
+                .unwrap_or(0);
+            env.storage()
+                .instance()
+                .set(&DataKey::ListingCount, &count.saturating_sub(1));
         }
 
         fn royalty_config(env: &Env) -> Result<(u32, Address), MarketplaceError> {

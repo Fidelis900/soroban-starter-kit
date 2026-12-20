@@ -1029,6 +1029,120 @@ fn test_set_platform_fee_validation() {
     assert_eq!(t.client.get_platform_fee(), (500u32, Some(platform)));
 }
 
+#[test]
+fn test_set_platform_fee_accepts_max_and_rejects_above() {
+    let env = Env::default();
+    let t = setup(&env);
+    let platform = Address::generate(&env);
+
+    // Exactly 10_000 bps (100 %) is the maximum allowed value.
+    t.client.set_platform_fee(&t.admin, &10_000u32, &platform);
+    assert_eq!(t.client.get_platform_fee(), (10_000u32, Some(platform.clone())));
+
+    // Anything above the maximum is rejected with the existing error type.
+    let res = t.client.try_set_platform_fee(&t.admin, &10_001u32, &platform);
+    assert!(matches!(res, Err(Ok(MarketplaceError::InvalidPlatformFee))));
+
+    // The rejected update leaves the previous valid fee in place.
+    assert_eq!(t.client.get_platform_fee(), (10_000u32, Some(platform)));
+}
+
+#[test]
+fn test_set_platform_fee_updates_are_reflected_and_listings_unaffected() {
+    let env = Env::default();
+    let t = setup(&env);
+    let platform = Address::generate(&env);
+
+    let id = t.client.list(&t.seller, &t.nft, &1u32, &1_000i128, &t.token);
+    let listing_before = t.client.get_listing(&id).expect("listing");
+
+    t.client.set_platform_fee(&t.admin, &250u32, &platform);
+    assert_eq!(t.client.get_platform_fee(), (250u32, Some(platform.clone())));
+
+    // Existing listing is untouched by the fee update.
+    let listing_after = t.client.get_listing(&id).expect("listing");
+    assert_eq!(listing_after.price, listing_before.price);
+    assert_eq!(listing_after.seller, listing_before.seller);
+    assert_eq!(listing_after.payment_token, listing_before.payment_token);
+    assert!(listing_after.active);
+
+    // A later valid update is also reflected.
+    t.client.set_platform_fee(&t.admin, &750u32, &platform);
+    assert_eq!(t.client.get_platform_fee(), (750u32, Some(platform)));
+    assert!(t.client.get_listing(&id).expect("listing").active);
+}
+
+// ---------------------------------------------------------------------------
+// #1625 – active listing counter view
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_listing_count_tracks_list_and_sale() {
+    let env = Env::default();
+    let t = setup(&env);
+    mint_and_approve(&t, 2);
+
+    assert_eq!(t.client.get_listing_count(), 0);
+
+    let a = t.client.list(&t.seller, &t.nft, &1u32, &1_000i128, &t.token);
+    assert_eq!(t.client.get_listing_count(), 1);
+
+    let b = t.client.list(&t.seller, &t.nft, &2u32, &1_000i128, &t.token);
+    assert_eq!(t.client.get_listing_count(), 2);
+
+    // Sale decreases the count.
+    t.client.buy(&t.buyer, &a);
+    assert_eq!(t.client.get_listing_count(), 1);
+
+    t.client.buy(&t.buyer, &b);
+    assert_eq!(t.client.get_listing_count(), 0);
+}
+
+#[test]
+fn test_listing_count_decreases_on_cancel() {
+    let env = Env::default();
+    let t = setup(&env);
+    mint_and_approve(&t, 2);
+
+    let a = t.client.list(&t.seller, &t.nft, &1u32, &1_000i128, &t.token);
+    let b = t.client.list(&t.seller, &t.nft, &2u32, &1_000i128, &t.token);
+    assert_eq!(t.client.get_listing_count(), 2);
+
+    t.client.cancel(&t.seller, &a);
+    assert_eq!(t.client.get_listing_count(), 1);
+
+    t.client.cancel(&t.seller, &b);
+    assert_eq!(t.client.get_listing_count(), 0);
+}
+
+#[test]
+fn test_listing_count_decreases_on_expiry_and_ghost_invalidation() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let env = Env::default();
+    let t = setup(&env);
+    mint_and_approve(&t, 2);
+
+    // Expired listing is swept out of the active set.
+    let expires_at = env.ledger().sequence() + 10;
+    let expiring = t
+        .client
+        .list_with_expiry(&t.seller, &t.nft, &1u32, &1_000i128, &t.token, &expires_at);
+    assert_eq!(t.client.get_listing_count(), 1);
+
+    env.ledger().with_mut(|l| l.sequence_number = expires_at + 1);
+    t.client.sweep_expired(&t.seller, &expiring);
+    assert_eq!(t.client.get_listing_count(), 0);
+
+    // Ghost listing is removed from the active set on invalidation.
+    let ghost = t.client.list(&t.seller, &t.nft, &2u32, &1_000i128, &t.token);
+    assert_eq!(t.client.get_listing_count(), 1);
+
+    MockNftClient::new(&env, &t.nft).set_owner(&2u32, &Address::generate(&env));
+    assert!(t.client.invalidate_listing(&ghost));
+    assert_eq!(t.client.get_listing_count(), 0);
+}
+
 // ---------------------------------------------------------------------------
 // Dutch auction linear price decay
 // ---------------------------------------------------------------------------
