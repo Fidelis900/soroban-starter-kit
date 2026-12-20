@@ -62,3 +62,14 @@ pub fn jackpot_rollover(env: &Env, carried_balance: i128) {
     env.events()
         .publish((Symbol::new(env, "jackpot_rollover"),), carried_balance);
 }
+
+/// Emitted when a prize rollover is applied to the next round.
+///
+/// `amount` is the balance carried forward and `next_round` is the id of the
+/// round that will receive it.
+pub fn rollover_applied(env: &Env, amount: i128, next_round: u32) {
+    env.events().publish(
+        (Symbol::new(env, "rollover_applied"), next_round),
+        amount,
+    );
+}

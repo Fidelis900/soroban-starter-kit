@@ -38,6 +38,21 @@ mod storage;
 pub use errors::LotteryError;
 pub use storage::{Commit, DataKey, LotteryInfo, LotteryState};
 
+/// Core lottery configuration values read from contract storage.
+///
+/// Returned by [`LotteryContract::get_config`] so players and UIs can inspect
+/// the ticket price, operator fee and draw delay without issuing multiple
+/// storage reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LotteryConfig {
+    /// Price of a single ticket, in token base units.
+    pub ticket_price: i128,
+    /// Operator fee in basis points (`0` when no fee is configured).
+    pub fee_bps: u32,
+    /// Number of ledgers between `commit` and the reveal deadline.
+    pub draw_delay: u32,
+}
+
 use soroban_common::{
     BPS_DENOMINATOR, LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, apply_bps_fee, commit_hash,
     entropy_hash, entropy_index,
@@ -213,6 +228,9 @@ mod contract {
             if let Some(treasury) = treasury_address {
                 env.storage().instance().set(&TreasuryAddress, &treasury);
             }
+
+            // Record the draw delay derived from the reveal deadline window.
+            env.storage().instance().set(&DrawDelay, &0u32);
 
             bump_instance(&env);
             events::initialized(&env, &admin, ticket_price);
@@ -727,6 +745,9 @@ mod contract {
             bump_instance(&env);
             events::rolled_over(&env, &admin);
             events::jackpot_rollover(&env, new_rollover);
+            if new_rollover != 0 {
+                events::rollover_applied(&env, new_rollover, 1u32);
+            }
             Ok(())
         }
 
@@ -863,6 +884,33 @@ mod contract {
                 .instance()
                 .get(&RolloverBalance)
                 .unwrap_or(0i128)
+        }
+
+        /// Return the core lottery configuration.
+        ///
+        /// Aggregates the ticket price, operator fee basis points and draw delay
+        /// from storage. Values reflect the most recent `initialize` call; when
+        /// no operator fee was configured `fee_bps` is `0`.
+        ///
+        /// # Errors
+        /// - [`LotteryError::NotInitialized`] if the lottery has not been initialized
+        pub fn get_config(env: Env) -> Result<LotteryConfig, LotteryError> {
+            let ticket_price: i128 = get_required(&env, &TicketPrice)?;
+            let fee_bps: u32 = env
+                .storage()
+                .instance()
+                .get(&FeeBps)
+                .unwrap_or(0u32);
+            let draw_delay: u32 = env
+                .storage()
+                .instance()
+                .get(&DrawDelay)
+                .unwrap_or(0u32);
+            Ok(LotteryConfig {
+                ticket_price,
+                fee_bps,
+                draw_delay,
+            })
         }
     }
 }

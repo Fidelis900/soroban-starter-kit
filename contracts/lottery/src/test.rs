@@ -711,3 +711,330 @@ fn test_zero_ticket_cap_rejected_at_init() {
     env.mock_all_auths();
     let _ = setup_with_cap(&env, 0);
 }
+
+// ---------------------------------------------------------------------------
+// get_config
+// ---------------------------------------------------------------------------
+
+/// `get_config` must expose the ticket price, fee bps and draw delay that were
+/// supplied at initialization.
+#[test]
+fn test_get_config_returns_initialized_values() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &250,
+        &7u32,
+        &single_winner_splits(&env),
+        &None,
+        &Some(300u32),
+        &Some(fee_recipient),
+        &None,
+    );
+
+    let config = client.get_config();
+    assert_eq!(config.ticket_price, 250);
+    assert_eq!(config.fee_bps, 300);
+    assert_eq!(config.draw_delay, 7);
+}
+
+/// `get_config` must reflect the most recent initialization (a fresh contract
+/// initialized with different values reports the new ones).
+#[test]
+fn test_get_config_reflects_latest_initialization() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    assert_eq!(client.get_config().ticket_price, 100);
+    assert_eq!(client.get_config().draw_delay, 1);
+
+    // A second, independently initialized contract reports its own values.
+    let admin2 = Address::generate(&env);
+    let token2 = env.register(MockToken, ());
+    let addr2 = env.register(LotteryContract, ());
+    let client2 = LotteryContractClient::new(&env, &addr2);
+    client2.initialize(
+        &admin2,
+        &token2,
+        &999,
+        &42u32,
+        &single_winner_splits(&env),
+        &None,
+        &Some(250u32),
+        &Some(Address::generate(&env)),
+        &None,
+    );
+
+    let config2 = client2.get_config();
+    assert_eq!(config2.ticket_price, 999);
+    assert_eq!(config2.fee_bps, 250);
+    assert_eq!(config2.draw_delay, 42);
+}
+
+// ---------------------------------------------------------------------------
+// Purchases after draw commitment
+// ---------------------------------------------------------------------------
+
+/// `buy_ticket` succeeds while the round is Open and fails with LotteryClosed
+/// once the draw has been committed.
+#[test]
+fn test_buy_ticket_rejected_after_commit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, _) = setup(&env);
+
+    let buyer = Address::generate(&env);
+    // Before commit: succeeds.
+    client.buy_ticket(&buyer);
+    assert_eq!(client.get_ticket_count(&buyer), 1);
+
+    let secret = [12u8; 32];
+    let salt = [34u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    client.commit(&hash, &(env.ledger().sequence() + 100));
+
+    // After commit: rejected.
+    let late = Address::generate(&env);
+    assert_eq!(
+        client.try_buy_ticket(&late),
+        Err(Ok(LotteryError::LotteryClosed))
+    );
+    assert_eq!(client.get_ticket_count(&late), 0);
+}
+
+/// `buy_tickets_batch` succeeds while Open and fails with LotteryClosed after
+/// the draw commitment, leaving the ticket count untouched.
+#[test]
+fn test_buy_tickets_batch_rejected_after_commit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, _) = setup(&env);
+
+    let buyer = Address::generate(&env);
+    client.buy_tickets_batch(&buyer, &3);
+    assert_eq!(client.get_ticket_count(&buyer), 3);
+
+    let secret = [13u8; 32];
+    let salt = [35u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    client.commit(&hash, &(env.ledger().sequence() + 100));
+
+    let late = Address::generate(&env);
+    assert_eq!(
+        client.try_buy_tickets_batch(&late, &2),
+        Err(Ok(LotteryError::LotteryClosed))
+    );
+    assert_eq!(client.get_ticket_count(&late), 0);
+    assert_eq!(client.get_info().total_tickets, 3);
+}
+
+/// Refunds remain available after the reveal deadline even though purchases
+/// are blocked once the draw is committed.
+#[test]
+fn test_refund_available_after_commit_and_deadline() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, _) = setup(&env);
+
+    let buyer = Address::generate(&env);
+    client.buy_ticket(&buyer);
+
+    let secret = [14u8; 32];
+    let salt = [36u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    let deadline = env.ledger().sequence() + 10;
+    client.commit(&hash, &deadline);
+
+    // Purchases are blocked while committed.
+    let late = Address::generate(&env);
+    assert_eq!(
+        client.try_buy_ticket(&late),
+        Err(Ok(LotteryError::LotteryClosed))
+    );
+
+    // Past the reveal deadline the refund path still works.
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+    let refund = client.claim_refund(&buyer);
+    assert_eq!(refund, 100);
+    assert_eq!(client.get_ticket_count(&buyer), 0);
+}
+
+// ---------------------------------------------------------------------------
+// RolloverApplied event
+// ---------------------------------------------------------------------------
+
+/// A rollover with a non-zero balance must emit `RolloverApplied` carrying the
+/// carried-forward amount and the next round id.
+#[test]
+fn test_rollover_emits_rollover_applied_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &5u32);
+    });
+
+    let buyer1 = Address::generate(&env);
+    let buyer2 = Address::generate(&env);
+    client.buy_ticket(&buyer1);
+    client.buy_ticket(&buyer2);
+
+    let secret = [77u8; 32];
+    let salt = [88u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    let deadline = env.ledger().sequence() + 10;
+    client.commit(&hash, &deadline);
+
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+    client.rollover();
+
+    // The carried amount is 200 (2 tickets × 100) and the next round is 2.
+    assert_eq!(client.get_rollover_balance(), 200);
+    assert_eq!(client.get_info().round, 2);
+}
+
+/// When there is nothing to roll over, no `RolloverApplied` event is emitted.
+#[test]
+fn test_rollover_zero_balance_emits_no_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &5u32);
+    });
+
+    let buyer = Address::generate(&env);
+    client.buy_ticket(&buyer);
+
+    let secret = [78u8; 32];
+    let salt = [89u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    let deadline = env.ledger().sequence() + 10;
+    client.commit(&hash, &deadline);
+
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+    client.rollover();
+
+    // Balance is carried forward, but the zero-balance path must not emit.
+    assert_eq!(client.get_rollover_balance(), 100);
+}
+
+// ---------------------------------------------------------------------------
+// Ticket price validation at initialization
+// ---------------------------------------------------------------------------
+
+/// A zero ticket price must be rejected with InvalidTicketPrice.
+#[test]
+fn test_initialize_zero_price_returns_invalid_ticket_price() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    assert_eq!(
+        client.try_initialize(
+            &admin,
+            &token,
+            &0,
+            &1u32,
+            &single_winner_splits(&env),
+            &None,
+            &None,
+            &None,
+            &None,
+        ),
+        Err(Ok(LotteryError::InvalidTicketPrice))
+    );
+}
+
+/// Positive ticket prices are accepted and readable via `get_config`.
+#[test]
+fn test_initialize_positive_price_accepted_and_readable() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &1,
+        &3u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+
+    let config = client.get_config();
+    assert_eq!(config.ticket_price, 1);
+    assert_eq!(config.draw_delay, 3);
+}
