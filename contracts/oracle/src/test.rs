@@ -547,3 +547,73 @@ fn test_slash_publisher_zero_tolerance_skips_slash() {
     // With no bonding, the call path is: tolerance=0 → return Ok early.
     assert!(result.is_ok());
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1646 — Validate quorum against publisher count
+// ---------------------------------------------------------------------------
+
+/// A quorum larger than the configured publisher set is rejected (#19).
+#[test]
+#[should_panic(expected = "Error(Contract, #19)")]
+fn test_set_min_quorum_above_publisher_count_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+
+    let pub1 = Address::generate(&env);
+    let pub2 = Address::generate(&env);
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone(), pub2.clone()]));
+
+    // Only 2 publishers configured — a quorum of 3 can never be met.
+    client.set_min_quorum(&3u32);
+}
+
+/// A quorum equal to the publisher count is accepted and persisted.
+#[test]
+fn test_set_min_quorum_equal_to_publisher_count_succeeds() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+
+    let pub1 = Address::generate(&env);
+    let pub2 = Address::generate(&env);
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone(), pub2.clone()]));
+
+    // Quorum == publisher count is valid.
+    client.set_min_quorum(&2u32);
+
+    // With a quorum of 2, a single fresh submission is not enough.
+    client.submit_price(&pub1, &100, &0u32);
+    assert!(client.try_get_median_price(&3600).is_err());
+
+    // Once both publishers submit, the median is available again.
+    client.submit_price(&pub2, &300, &0u32);
+    assert_eq!(client.get_median_price(&3600), 200);
+}
+
+/// A valid quorum below the publisher count is stored and existing feeds
+/// continue to work.
+#[test]
+fn test_set_min_quorum_below_publisher_count_keeps_feeds_working() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+
+    let pub1 = Address::generate(&env);
+    let pub2 = Address::generate(&env);
+    let pub3 = Address::generate(&env);
+    client.set_publishers(
+        &admin,
+        &Vec::from_array(&env, [pub1.clone(), pub2.clone(), pub3.clone()]),
+    );
+
+    // Quorum of 2 out of 3 publishers is valid.
+    client.set_min_quorum(&2u32);
+
+    client.submit_price(&pub1, &100, &0u32);
+    client.submit_price(&pub2, &200, &0u32);
+    client.submit_price(&pub3, &300, &0u32);
+
+    // Median of [100, 200, 300] = 200.
+    assert_eq!(client.get_median_price(&3600), 200);
+}
