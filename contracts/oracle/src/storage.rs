@@ -105,3 +105,22 @@ pub struct AssetFeedData {
     /// Ledger sequence at which this price was recorded.
     pub updated_at: u32,
 }
+
+/// Aggregated feed configuration returned by `get_feed_config`.
+///
+/// Bundles the staleness, deviation, quorum, and consensus-tolerance settings
+/// so consumers can read them in a single call.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedConfig {
+    /// The maximum age, in ledgers, before a price is considered stale.
+    pub staleness_threshold: u32,
+    /// Maximum accepted single-update deviation in basis points.
+    pub max_deviation_bps: u32,
+    /// Minimum number of fresh publisher submissions required for
+    /// `get_median_price` to return a result.
+    pub min_quorum: u32,
+    /// Tolerance in basis points around the consensus median within which a
+    /// publisher's submission must fall to avoid slashing.
+    pub consensus_tolerance_bps: u32,
+}

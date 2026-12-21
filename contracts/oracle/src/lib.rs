@@ -17,7 +17,7 @@ mod events;
 mod storage;
 
 pub use errors::OracleError;
-pub use storage::{AssetFeedData, DataKey, PriceData, PriceObservation, PublisherSubmission};
+pub use storage::{AssetFeedData, DataKey, FeedConfig, PriceData, PriceObservation, PublisherSubmission};
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
 
@@ -449,6 +449,41 @@ mod contract {
             })
         }
 
+        /// Return the aggregated feed configuration in a single call (issue #1643).
+        ///
+        /// Aggregates the staleness threshold, maximum deviation, minimum quorum
+        /// and consensus tolerance settings currently stored by the contract.
+        /// Optional settings that have never been configured fall back to their
+        /// defaults: `max_deviation_bps = 0`, `min_quorum = 1` and
+        /// `consensus_tolerance_bps = 0`.
+        ///
+        /// # Errors
+        /// - [`OracleError::NotInitialized`] if the contract has not been initialized.
+        pub fn get_feed_config(env: Env) -> Result<FeedConfig, OracleError> {
+            let staleness_threshold: u32 = get_required(&env, &StalenessThreshold)?;
+            let max_deviation_bps: u32 = env
+                .storage()
+                .instance()
+                .get(&MaxDeviationBps)
+                .unwrap_or(0);
+            let min_quorum: u32 = env
+                .storage()
+                .instance()
+                .get(&MinQuorum)
+                .unwrap_or(1);
+            let consensus_tolerance_bps: u32 = env
+                .storage()
+                .instance()
+                .get(&ConsensusToleranceBps)
+                .unwrap_or(0);
+            Ok(FeedConfig {
+                staleness_threshold,
+                max_deviation_bps,
+                min_quorum,
+                consensus_tolerance_bps,
+            })
+        }
+
         /// Configure the set of addresses authorized to submit prices via `submit_price`.
         /// Admin only. Replaces any previously configured set.
         ///
@@ -513,8 +548,13 @@ mod contract {
         ///   in the current ledger (at least one ledger must pass between submissions).
         /// - [`OracleError::SubmissionTooOld`] if `data_ledger` is older than the
         ///   configured maximum ledger delta (issue #1501).
+        /// - [`OracleError::InvalidPrice`] if `price` is zero or negative (issue #1644).
         pub fn submit_price(env: Env, publisher: Address, price: i128, data_ledger: u32) -> Result<(), OracleError> {
             publisher.require_auth();
+
+            if price <= 0 {
+                return Err(OracleError::InvalidPrice);
+            }
 
             let publishers: Vec<Address> = env
                 .storage()
@@ -1021,6 +1061,7 @@ mod contract {
                 &penalty,
             );
             env.storage().persistent().set(&key, &(bond - penalty));
+            events::publisher_slashed(&env, &publisher, penalty);
             Ok(())
         }
 
@@ -1192,6 +1233,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&bond_key, &bond.saturating_sub(penalty));
+            events::publisher_slashed(&env, &publisher, penalty);
             Ok(())
         }
     }
