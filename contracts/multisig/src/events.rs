@@ -191,7 +191,7 @@ pub fn signer_replaced(
     env: &Env,
     old_signer: &Address,
     new_signer: &Address,
-    nonce: u32,
+    nonce: u64,
 ) {
     env.events().publish(
         (Symbol::new(env, "signer_replaced"), old_signer.clone()),
