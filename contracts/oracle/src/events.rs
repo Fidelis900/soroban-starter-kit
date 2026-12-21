@@ -52,3 +52,12 @@ pub fn asset_price_updated(
         (asset.clone(), price, decimals, ledger),
     );
 }
+
+/// Emitted when a publisher is slashed, recording the publisher and the
+/// amount slashed.
+pub fn publisher_slashed(env: &Env, publisher: &Address, amount: i128) {
+    env.events().publish(
+        (Symbol::new(env, "publisher_slashed"), publisher.clone()),
+        amount,
+    );
+}

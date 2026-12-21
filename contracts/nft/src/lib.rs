@@ -143,6 +143,28 @@ fn is_authorized_spender(env: &Env, spender: &Address, owner: &Address, token_id
         .is_some_and(|approved| &approved == spender)
 }
 
+/// Single authorization check shared by every token-movement path.
+///
+/// Loads the token's owner, rejects soulbound tokens, verifies that `from` is
+/// the current owner, and verifies that `spender` is the owner, the approved
+/// spender for `token_id`, or a collection-wide operator.
+fn require_transfer_authorization(
+    env: &Env,
+    spender: &Address,
+    from: &Address,
+    token_id: u32,
+) -> Result<(), NftError> {
+    let owner = load_owner(env, token_id)?;
+    require_transferable(env, token_id)?;
+    if &owner != from {
+        return Err(NftError::NotOwner);
+    }
+    if !is_authorized_spender(env, spender, &owner, token_id) {
+        return Err(NftError::NotApproved);
+    }
+    Ok(())
+}
+
 fn collection_soulbound(env: &Env) -> bool {
     env.storage()
         .instance()
@@ -511,11 +533,7 @@ mod contract {
             require_initialized(&env)?;
             from.require_auth();
 
-            let owner = load_owner(&env, token_id)?;
-            require_transferable(&env, token_id)?;
-            if owner != from {
-                return Err(NftError::NotOwner);
-            }
+            require_transfer_authorization(&env, &from, &from, token_id)?;
 
             move_token(&env, &from, &to, token_id)?;
             bump_instance(&env);
@@ -545,14 +563,7 @@ mod contract {
             require_initialized(&env)?;
             spender.require_auth();
 
-            let owner = load_owner(&env, token_id)?;
-            require_transferable(&env, token_id)?;
-            if owner != from {
-                return Err(NftError::NotOwner);
-            }
-            if !is_authorized_spender(&env, &spender, &owner, token_id) {
-                return Err(NftError::NotApproved);
-            }
+            require_transfer_authorization(&env, &spender, &from, token_id)?;
 
             move_token(&env, &from, &to, token_id)?;
             bump_instance(&env);
@@ -581,19 +592,13 @@ mod contract {
             from.require_auth();
 
             for token_id in token_ids.iter() {
-                let owner = load_owner(&env, token_id)?;
-                require_transferable(&env, token_id)?;
-                if owner != from {
-                    return Err(NftError::NotOwner);
-                }
+                require_transfer_authorization(&env, &from, &from, token_id)?;
             }
 
             for token_id in token_ids.iter() {
                 // Re-check so a duplicated id cannot be moved twice and corrupt
                 // the index; any failure reverts the whole batch.
-                if load_owner(&env, token_id)? != from {
-                    return Err(NftError::NotOwner);
-                }
+                require_transfer_authorization(&env, &from, &from, token_id)?;
                 move_token(&env, &from, &to, token_id)?;
             }
             bump_instance(&env);

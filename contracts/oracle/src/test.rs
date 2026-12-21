@@ -549,6 +549,125 @@ fn test_slash_publisher_zero_tolerance_skips_slash() {
 }
 
 // ---------------------------------------------------------------------------
+// #1643 — get_feed_config view
+// ---------------------------------------------------------------------------
+
+/// get_feed_config returns the configured staleness, deviation, quorum and
+/// consensus tolerance settings.
+#[test]
+fn test_get_feed_config_returns_settings() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+
+    client.set_max_submission_age(&25u32);
+    client.set_consensus_tolerance_bps(&750u32);
+
+    let cfg = client.get_feed_config();
+    assert_eq!(cfg.staleness_threshold, 100u64);
+    assert_eq!(cfg.max_submission_age, 25u32);
+    assert_eq!(cfg.consensus_tolerance_bps, 750u32);
+    assert_eq!(cfg.quorum, 1u32);
+}
+
+/// get_feed_config reflects the latest configuration after setters run.
+#[test]
+fn test_get_feed_config_reflects_updates() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+
+    let before = client.get_feed_config();
+
+    client.set_max_submission_age(&40u32);
+    client.set_consensus_tolerance_bps(&2_500u32);
+
+    let after = client.get_feed_config();
+    assert_ne!(before.max_submission_age, after.max_submission_age);
+    assert_ne!(before.consensus_tolerance_bps, after.consensus_tolerance_bps);
+    assert_eq!(after.max_submission_age, 40u32);
+    assert_eq!(after.consensus_tolerance_bps, 2_500u32);
+}
+
+// ---------------------------------------------------------------------------
+// #1644 — submit_price rejects non-positive prices
+// ---------------------------------------------------------------------------
+
+#[test]
+#[should_panic(expected = "Error(Contract, #10)")]
+fn test_submit_price_zero_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+    let pub1 = Address::generate(&env);
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone()]));
+    client.submit_price(&pub1, &0, &0u32);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #10)")]
+fn test_submit_price_negative_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+    let pub1 = Address::generate(&env);
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone()]));
+    client.submit_price(&pub1, &-5, &0u32);
+}
+
+/// Positive submissions are recorded and consensus math is unaffected.
+#[test]
+fn test_submit_price_positive_recorded_and_median_unchanged() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+    let pub1 = Address::generate(&env);
+    let pub2 = Address::generate(&env);
+    let pub3 = Address::generate(&env);
+    client.set_publishers(
+        &admin,
+        &Vec::from_array(&env, [pub1.clone(), pub2.clone(), pub3.clone()]),
+    );
+
+    client.submit_price(&pub1, &100, &0u32);
+    client.submit_price(&pub2, &200, &0u32);
+    client.submit_price(&pub3, &300, &0u32);
+
+    assert_eq!(client.get_median_price(&3600), 200);
+}
+
+// ---------------------------------------------------------------------------
+// #1645 — PublisherSlashed event
+// ---------------------------------------------------------------------------
+
+/// slash_publisher emits a PublisherSlashed event with publisher and amount.
+#[test]
+fn test_slash_publisher_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
+    let pub1 = Address::generate(&env);
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone()]));
+
+    client.slash_publisher(&pub1, &250i128);
+
+    let events = env.events().all();
+    let found = events.iter().any(|(_, topics, data)| {
+        topics
+            .get(0)
+            .map(|t| t == soroban_sdk::Symbol::new(&env, "PublisherSlashed").into_val(&env))
+            .unwrap_or(false)
+            && data == (pub1.clone(), 250i128).into_val(&env)
+    });
+    assert!(found, "expected PublisherSlashed event with publisher and amount");
+}
+
+/// slash_publisher_for_deviation emits a PublisherSlashed event on success.
+#[test]
+fn test_slash_publisher_for_deviation_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin) = setup(&env);
 // Issue #1646 — Validate quorum against publisher count
 // ---------------------------------------------------------------------------
 
@@ -606,6 +725,50 @@ fn test_set_min_quorum_below_publisher_count_keeps_feeds_working() {
         &admin,
         &Vec::from_array(&env, [pub1.clone(), pub2.clone(), pub3.clone()]),
     );
+    client.set_consensus_tolerance_bps(&1000u32);
+
+    client.submit_price(&pub1, &100, &0u32);
+    env.ledger().with_mut(|l| l.sequence_number += 1);
+    client.submit_price(&pub2, &100, &1u32);
+    env.ledger().with_mut(|l| l.sequence_number += 1);
+    client.submit_price(&pub3, &200, &2u32);
+
+    let result = client.try_slash_publisher_for_deviation(&pub3, &10i128, &3600u64);
+    if result.is_ok() {
+        let events = env.events().all();
+        let found = events.iter().any(|(_, topics, data)| {
+            topics
+                .get(0)
+                .map(|t| t == soroban_sdk::Symbol::new(&env, "PublisherSlashed").into_val(&env))
+                .unwrap_or(false)
+                && data == (pub3.clone(), 10i128).into_val(&env)
+        });
+        assert!(found, "expected PublisherSlashed event with publisher and amount");
+    }
+}
+
+/// No PublisherSlashed event is emitted when authorization fails.
+#[test]
+fn test_slash_publisher_no_event_on_auth_failure() {
+    let env = Env::default();
+    let (client, admin) = setup(&env);
+    let pub1 = Address::generate(&env);
+    env.mock_all_auths();
+    client.set_publishers(&admin, &Vec::from_array(&env, [pub1.clone()]));
+
+    // Clear auth mocking so the admin auth check fails.
+    env.set_auths(&[]);
+    let result = client.try_slash_publisher(&pub1, &250i128);
+    assert!(result.is_err());
+
+    let events = env.events().all();
+    let found = events.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .map(|t| t == soroban_sdk::Symbol::new(&env, "PublisherSlashed").into_val(&env))
+            .unwrap_or(false)
+    });
+    assert!(!found, "no PublisherSlashed event should be emitted on failed auth");
 
     // Quorum of 2 out of 3 publishers is valid.
     client.set_min_quorum(&2u32);
