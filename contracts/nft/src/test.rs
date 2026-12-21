@@ -811,6 +811,259 @@ fn test_transfer_batch_not_owner_fails() {
 
 
 // ---------------------------------------------------------------------------
+// Unified approval checks (#1642)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_transfer_accepts_owner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.transfer(&alice, &bob, &1);
+    assert_eq!(client.owner_of(&1), bob);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #6)")]
+fn test_transfer_rejects_unauthorized_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    // carol is neither owner nor operator
+    client.transfer(&carol, &bob, &1);
+}
+
+#[test]
+fn test_transfer_from_accepts_owner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    // Owner can call transfer_from without any approval.
+    client.transfer_from(&alice, &alice, &bob, &1);
+    assert_eq!(client.owner_of(&1), bob);
+}
+
+#[test]
+fn test_transfer_from_accepts_approved_spender() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.approve(&1, &bob);
+    client.transfer_from(&bob, &alice, &carol, &1);
+    assert_eq!(client.owner_of(&1), carol);
+    assert_eq!(client.get_approved(&1), None);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn test_transfer_from_rejects_unauthorized_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    // carol is neither owner, approved spender, nor operator
+    client.transfer_from(&carol, &alice, &bob, &1);
+}
+
+#[test]
+fn test_transfer_batch_accepts_owner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.mint(&alice, &2, &String::from_str(&env, "ipfs://2"), &None, &None);
+
+    let mut token_ids = soroban_sdk::Vec::new(&env);
+    token_ids.push_back(1u32);
+    token_ids.push_back(2u32);
+    client.transfer_batch(&alice, &bob, &token_ids);
+
+    assert_eq!(client.owner_of(&1), bob);
+    assert_eq!(client.owner_of(&2), bob);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #6)")]
+fn test_transfer_batch_rejects_unauthorized_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.mint(&alice, &2, &String::from_str(&env, "ipfs://2"), &None, &None);
+
+    let mut token_ids = soroban_sdk::Vec::new(&env);
+    token_ids.push_back(1u32);
+    token_ids.push_back(2u32);
+    // carol is neither owner nor operator
+    client.transfer_batch(&carol, &bob, &token_ids);
+}
+
+#[test]
+fn test_transfer_accepts_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+    assert!(client.is_approved_for_all(&alice, &operator));
+
+    client.transfer(&operator, &bob, &1);
+    assert_eq!(client.owner_of(&1), bob);
+}
+
+#[test]
+fn test_transfer_from_accepts_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+
+    // Operator can move the token without a per-token approval.
+    client.transfer_from(&operator, &alice, &bob, &1);
+    assert_eq!(client.owner_of(&1), bob);
+}
+
+#[test]
+fn test_transfer_batch_accepts_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.mint(&alice, &2, &String::from_str(&env, "ipfs://2"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+
+    let mut token_ids = soroban_sdk::Vec::new(&env);
+    token_ids.push_back(1u32);
+    token_ids.push_back(2u32);
+    client.transfer_batch(&operator, &bob, &token_ids);
+
+    assert_eq!(client.owner_of(&1), bob);
+    assert_eq!(client.owner_of(&2), bob);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #6)")]
+fn test_transfer_rejects_revoked_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+    client.set_approval_for_all(&alice, &operator, &false);
+    assert!(!client.is_approved_for_all(&alice, &operator));
+
+    client.transfer(&operator, &bob, &1);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn test_transfer_from_rejects_revoked_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+    client.set_approval_for_all(&alice, &operator, &false);
+
+    client.transfer_from(&operator, &alice, &bob, &1);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #6)")]
+fn test_transfer_batch_rejects_revoked_operator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.set_approval_for_all(&alice, &operator, &true);
+    client.set_approval_for_all(&alice, &operator, &false);
+
+    let mut token_ids = soroban_sdk::Vec::new(&env);
+    token_ids.push_back(1u32);
+    client.transfer_batch(&operator, &bob, &token_ids);
+}
+
+#[test]
+fn test_operator_approval_is_scoped_to_owner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let operator = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.mint(&bob, &2, &String::from_str(&env, "ipfs://2"), &None, &None);
+    // Operator is approved only for alice's tokens.
+    client.set_approval_for_all(&alice, &operator, &true);
+
+    client.transfer(&operator, &bob, &1);
+    assert_eq!(client.owner_of(&1), bob);
+
+    // Operator must not be able to move bob's token.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.transfer(&operator, &alice, &2);
+    }));
+    assert!(result.is_err());
+    assert_eq!(client.owner_of(&2), bob);
+}
+
+
+// ---------------------------------------------------------------------------
 // Soulbound (#1188)
 // ---------------------------------------------------------------------------
 

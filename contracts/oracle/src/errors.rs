@@ -39,6 +39,9 @@ pub enum OracleError {
     /// The price submission timestamp is older than the allowed maximum ledger
     /// delta, indicating the price data is too stale to accept (issue #1501).
     SubmissionTooOld = 18,
+    /// The configured minimum quorum exceeds the number of registered
+    /// publishers, which would stall price updates permanently (issue #1646).
+    QuorumExceedsPublishers = 19,
 }
 
 impl_display_error!(
@@ -61,6 +64,7 @@ impl_display_error!(
     BondingNotConfigured        => "publisher bonding not configured",
     InsufficientQuorum          => "insufficient publisher quorum",
     SubmissionTooOld            => "submission too old: price data exceeds maximum ledger delta",
+    QuorumExceedsPublishers     => "quorum exceeds publisher count",
 );
 
 #[cfg(test)]
@@ -92,7 +96,8 @@ OracleError::InvalidDeviationThreshold = {}\n\
 OracleError::InsufficientBond = {}\n\
 OracleError::BondingNotConfigured = {}\n\
 OracleError::InsufficientQuorum = {}\n\
-OracleError::SubmissionTooOld = {}\n",
+OracleError::SubmissionTooOld = {}\n\
+OracleError::QuorumExceedsPublishers = {}\n",
             OracleError::AlreadyInitialized as u32,
             OracleError::NotInitialized as u32,
             OracleError::Unauthorized as u32,
@@ -111,6 +116,7 @@ OracleError::SubmissionTooOld = {}\n",
             OracleError::BondingNotConfigured as u32,
             OracleError::InsufficientQuorum as u32,
             OracleError::SubmissionTooOld as u32,
+            OracleError::QuorumExceedsPublishers as u32,
         )
     }
 
