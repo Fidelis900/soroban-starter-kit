@@ -79,6 +79,63 @@ fn get_required<T: soroban_sdk::TryFromVal<soroban_sdk::Env, soroban_sdk::Val>>(
         .ok_or(LotteryError::NotInitialized)
 }
 
+/// Finalize the current round: pay out winners, reset the pot, and advance the round counter.
+///
+/// This is the single shared closing path used by both `draw` and `rollover` so the two
+/// entry points cannot diverge on pot bookkeeping.
+///
+/// Responsibilities:
+/// - Pays each winner their share of `distributable_prize` according to `prize_splits`
+///   (emitting a `winner_drawn` event per winner). When `winners` is empty no payout occurs.
+/// - Resets the pot: clears any carried-over `RolloverBalance` and zeroes `TotalTickets`.
+/// - Increments the round counter (`Round`) so the next round starts fresh.
+///
+/// Preconditions:
+/// - The caller has already verified the commitment / rollover eligibility and computed
+///   `distributable_prize` (after treasury and operator deductions).
+/// - `winners` and `prize_splits` have matching lengths when payouts are expected.
+///
+/// Returns the number of winners paid.
+fn finalize_round(
+    env: &Env,
+    winners: &Vec<Address>,
+    prize_splits: &Vec<u32>,
+    distributable_prize: i128,
+) -> u32 {
+    let token_addr: Address = get_required(env, &Token).unwrap_or_else(|_| env.current_contract_address());
+    let token_client = token::Client::new(env, &token_addr);
+
+    // Pay out winners according to `prize_splits`.
+    let winner_count = winners.len();
+    for i in 0..winner_count {
+        #[allow(clippy::unwrap_used)]
+        let winner = winners.get(i).unwrap();
+        #[allow(clippy::unwrap_used)]
+        let split = prize_splits.get(i).unwrap();
+        let amount = apply_bps_fee(distributable_prize, split).unwrap_or(0);
+        token_client.transfer(&env.current_contract_address(), &winner, &amount);
+        events::winner_drawn(env, &winner, amount);
+    }
+
+    // Reset the pot: clear any carried-over rollover balance and zero ticket state.
+    if env.storage().instance().has(&RolloverBalance) {
+        env.storage().instance().remove(&RolloverBalance);
+    }
+    env.storage().instance().set(&TotalTickets, &0u32);
+
+    // Advance the round counter.
+    let round: u32 = env
+        .storage()
+        .instance()
+        .get(&Round)
+        .unwrap_or(0u32);
+    #[allow(clippy::arithmetic_side_effects)]
+    let next_round = round + 1;
+    env.storage().instance().set(&Round, &next_round);
+
+    winner_count
+}
+
 /// Lottery contract using a commit-reveal scheme for verifiable randomness.
 ///
 /// Lifecycle:
@@ -550,11 +607,6 @@ mod contract {
             #[allow(clippy::arithmetic_side_effects)]
             let total_prize = ticket_revenue + rollover_balance;
 
-            // Clear the rollover balance now that it's been folded in.
-            if rollover_balance > 0 {
-                env.storage().instance().remove(&RolloverBalance);
-            }
-
             let token_addr: Address = get_required(&env, &Token)?;
             let token_client = token::Client::new(&env, &token_addr);
 
@@ -619,15 +671,6 @@ mod contract {
                 #[allow(clippy::unwrap_used)]
                 let fee_bps: u32 = env.storage().instance().get(&FeeBps).unwrap();
                 #[allow(clippy::unwrap_used)]
-            let total_prize = ticket_price * total_tickets as i128;
-            let token_addr: Address = get_required(&env, &Token)?;
-            let token_client = token::Client::new(&env, &token_addr);
-
-            // Deduct the operator rake if configured, then distribute the remainder.
-            let distributable_prize = if let Some(fee_bps) =
-                env.storage().instance().get::<DataKey, u32>(&FeeBps)
-            {
-                #[allow(clippy::unwrap_used)] // fee_bps and fee_recipient are validated as a pair at initialize
                 let fee_recipient: Address =
                     env.storage().instance().get(&FeeRecipient).unwrap();
                 let fee_amount = apply_bps_fee(total_prize, fee_bps).unwrap_or(0);
@@ -647,16 +690,8 @@ mod contract {
                 total_prize
             };
 
-            // Distribute the winner portion according to `prize_splits`.
-            for i in 0..winner_count {
-                #[allow(clippy::unwrap_used)]
-                let winner = winners.get(i).unwrap();
-                #[allow(clippy::unwrap_used)]
-                let split = prize_splits.get(i).unwrap();
-                let amount = apply_bps_fee(distributable_prize, split).unwrap_or(0);
-                token_client.transfer(&env.current_contract_address(), &winner, &amount);
-                events::winner_drawn(&env, &winner, amount);
-            }
+            // Shared finalization: winner payout, pot reset, round increment.
+            finalize_round(&env, &winners, &prize_splits, distributable_prize);
 
             bump_instance(&env);
             Ok(winners)
@@ -732,15 +767,21 @@ mod contract {
                 .unwrap_or(0i128);
             #[allow(clippy::arithmetic_side_effects)]
             let new_rollover = prev_rollover + round_revenue;
+
+            // Reset to Open: clear commit and deadline before finalization.
+            env.storage().instance().remove(&Commit);
+            env.storage().instance().remove(&RevealDeadline);
+            env.storage().instance().set(&State, &LotteryState::Open);
+
+            // Shared finalization: no winner payout on rollover, pot reset, round increment.
+            let empty_winners: Vec<Address> = Vec::new(&env);
+            let empty_splits: Vec<u32> = Vec::new(&env);
+            finalize_round(&env, &empty_winners, &empty_splits, 0);
+
+            // Re-seed the rollover balance after the shared pot reset cleared it.
             env.storage()
                 .instance()
                 .set(&RolloverBalance, &new_rollover);
-
-            // Reset to Open: clear commit, deadline, and ticket state.
-            env.storage().instance().remove(&Commit);
-            env.storage().instance().remove(&RevealDeadline);
-            env.storage().instance().set(&TotalTickets, &0u32);
-            env.storage().instance().set(&State, &LotteryState::Open);
 
             bump_instance(&env);
             events::rolled_over(&env, &admin);

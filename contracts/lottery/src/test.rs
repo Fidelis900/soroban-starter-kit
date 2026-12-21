@@ -619,6 +619,229 @@ fn test_rollover_accumulates_across_rounds() {
     // After draw the rollover balance is cleared.
     assert_eq!(client.get_rollover_balance(), 0);
     assert_eq!(client.get_info().state, LotteryState::Drawn);
+}
+
+// ---------------------------------------------------------------------------
+// Shared round finalization — draw vs rollover parity
+// ---------------------------------------------------------------------------
+
+/// After a successful draw the round must be finalized exactly once: the pot
+/// is reset, the round counter is incremented, and the state is Drawn.
+#[test]
+fn test_draw_finalization_resets_pot_and_increments_round() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, _) = setup(&env);
+
+    let buyer = Address::generate(&env);
+    client.buy_ticket(&buyer);
+    client.buy_ticket(&buyer);
+    assert_eq!(client.get_info().total_tickets, 2);
+
+    let secret = [21u8; 32];
+    let salt = [22u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    client.commit(&hash, &(env.ledger().sequence() + 100));
+
+    let secret_bytes = BytesN::from_array(&env, &secret);
+    let salt_bytes = BytesN::from_array(&env, &salt);
+    let winners = client.draw(&secret_bytes, &salt_bytes);
+    assert_eq!(winners.len(), 1);
+
+    let info = client.get_info();
+    assert_eq!(info.state, LotteryState::Drawn);
+    assert_eq!(info.total_tickets, 0);
+    assert_eq!(info.round, 2);
+    assert_eq!(client.get_rollover_balance(), 0);
+}
+
+/// Rollover must finalize the round through the same path: pot reset, round
+/// increment, state back to Open, and the carried balance recorded.
+#[test]
+fn test_rollover_finalization_resets_pot_and_increments_round() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &5u32);
+    });
+
+    let buyer = Address::generate(&env);
+    client.buy_ticket(&buyer);
+    client.buy_ticket(&buyer);
+    assert_eq!(client.get_info().total_tickets, 2);
+
+    let secret = [31u8; 32];
+    let salt = [32u8; 32];
+    let hash = make_commit(&env, &secret, &salt);
+    let deadline = env.ledger().sequence() + 10;
+    client.commit(&hash, &deadline);
+
+    env.ledger().with_mut(|l| l.sequence_number = deadline + 1);
+    client.rollover();
+
+    let info = client.get_info();
+    assert_eq!(info.state, LotteryState::Open);
+    assert_eq!(info.total_tickets, 0);
+    assert_eq!(info.round, 2);
+    assert_eq!(client.get_rollover_balance(), 200);
+}
+
+/// A draw that follows a rollover must pay out the combined jackpot and clear
+/// the carried balance, leaving the round counter incremented once per round.
+#[test]
+fn test_draw_after_rollover_pays_combined_jackpot() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &5u32);
+    });
+
+    // Round 1: two tickets, rollover carries 200.
+    let buyer1 = Address::generate(&env);
+    client.buy_ticket(&buyer1);
+    client.buy_ticket(&buyer1);
+
+    let s1 = [41u8; 32];
+    let t1 = [42u8; 32];
+    let h1 = make_commit(&env, &s1, &t1);
+    let d1 = env.ledger().sequence() + 5;
+    client.commit(&h1, &d1);
+    env.ledger().with_mut(|l| l.sequence_number = d1 + 1);
+    client.rollover();
+    assert_eq!(client.get_rollover_balance(), 200);
+    assert_eq!(client.get_info().round, 2);
+
+    // Round 2: allow a draw with a single participant.
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &1u32);
+    });
+    let buyer2 = Address::generate(&env);
+    client.buy_ticket(&buyer2);
+
+    let s2 = [43u8; 32];
+    let t2 = [44u8; 32];
+    let h2 = make_commit(&env, &s2, &t2);
+    client.commit(&h2, &(env.ledger().sequence() + 10));
+
+    let sb2 = BytesN::from_array(&env, &s2);
+    let tb2 = BytesN::from_array(&env, &t2);
+    let winners = client.draw(&sb2, &tb2);
+    assert_eq!(winners.len(), 1);
+    assert_eq!(winners.get(0).unwrap(), buyer2);
+
+    let info = client.get_info();
+    assert_eq!(info.state, LotteryState::Drawn);
+    assert_eq!(info.total_tickets, 0);
+    assert_eq!(info.round, 3);
+    assert_eq!(client.get_rollover_balance(), 0);
+}
+
+/// Both finalization paths must emit their respective round-closing events.
+#[test]
+fn test_draw_and_rollover_emit_events() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token = env.register(MockToken, ());
+    let addr = env.register(LotteryContract, ());
+    let client = LotteryContractClient::new(&env, &addr);
+
+    client.initialize(
+        &admin,
+        &token,
+        &100,
+        &1u32,
+        &single_winner_splits(&env),
+        &None,
+        &None,
+        &None,
+        &None,
+    );
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &5u32);
+    });
+
+    // Rollover path.
+    let buyer1 = Address::generate(&env);
+    client.buy_ticket(&buyer1);
+
+    let s1 = [51u8; 32];
+    let t1 = [52u8; 32];
+    let h1 = make_commit(&env, &s1, &t1);
+    let d1 = env.ledger().sequence() + 5;
+    client.commit(&h1, &d1);
+    env.ledger().with_mut(|l| l.sequence_number = d1 + 1);
+    client.rollover();
+
+    let rollover_events = env.events().all();
+    assert!(!rollover_events.is_empty());
+
+    // Draw path.
+    env.as_contract(&addr, || {
+        env.storage()
+            .instance()
+            .set(&storage::DataKey::MinParticipants, &1u32);
+    });
+    let buyer2 = Address::generate(&env);
+    client.buy_ticket(&buyer2);
+
+    let s2 = [53u8; 32];
+    let t2 = [54u8; 32];
+    let h2 = make_commit(&env, &s2, &t2);
+    client.commit(&h2, &(env.ledger().sequence() + 10));
+
+    let sb2 = BytesN::from_array(&env, &s2);
+    let tb2 = BytesN::from_array(&env, &t2);
+    client.draw(&sb2, &tb2);
+
+    let draw_events = env.events().all();
+    assert!(draw_events.len() > rollover_events.len());
+}
+
+// ---------------------------------------------------------------------------
 // Whale protection — per-account ticket purchase cap
 // ---------------------------------------------------------------------------
 

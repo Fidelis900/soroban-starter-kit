@@ -159,6 +159,7 @@ just --list
 - **TTL Management**: Instance storage TTL is extended on every interaction
 
 ### Lottery Contract Features
+- **Detailed Documentation**: Full ticket purchase, commit-reveal, draw, winner selection, and rollover rules in [docs/lottery.md](docs/lottery.md)
 - **Commit-Reveal Randomness**: Admin commits `hash(secret ++ salt)` before the draw, then reveals to prove fairness
 - **Ticket Purchase**: Any address buys tickets before the admin commits
 - **Verifiable Winner Selection**: Winner index derived from SHA-256 of revealed secret, salt, and ledger sequence
