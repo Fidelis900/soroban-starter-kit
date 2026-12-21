@@ -296,7 +296,7 @@ mod contract {
                 .set(&DataKey::Threshold, &new_threshold);
             bump_instance(&env);
 
-            events::signer_added(&env, &signer, new_threshold);
+            events::signer_added(&env, &signer, 1, new_threshold);
             Ok(())
         }
 
@@ -516,7 +516,7 @@ mod contract {
             Self::invalidate_pending_for_signer(&env, &old_signer);
 
             bump_instance(&env);
-            events::signer_replaced(&env, &old_signer, &new_signer);
+            events::signer_replaced(&env, &old_signer, &new_signer, nonce + 1);
             Ok(())
         }
 
@@ -563,8 +563,6 @@ mod contract {
 
             removed
         }
-=======
-
         /// Return the current signer list.
         pub fn get_signers(env: Env) -> Vec<Address> {
             env.storage()
@@ -602,6 +600,34 @@ mod contract {
                 bump_transaction(&env, tx_id);
             }
             transaction
+        }
+
+        /// Return all unexecuted, unexpired proposals in ascending transaction-ID order.
+        pub fn get_pending_proposals(env: Env) -> Vec<Transaction> {
+            let next_id: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::NextTransactionId)
+                .unwrap_or(0u64);
+            let current_ledger = env.ledger().sequence();
+            let mut pending = Vec::new(&env);
+
+            let mut tx_id: u64 = 0;
+            while tx_id < next_id {
+                if let Some(transaction) = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, Transaction>(&DataKey::Transaction(tx_id))
+                {
+                    if !transaction.executed && current_ledger <= transaction.expiry_ledger {
+                        bump_transaction(&env, tx_id);
+                        pending.push_back(transaction);
+                    }
+                }
+                tx_id = tx_id.saturating_add(1);
+            }
+
+            pending
         }
 
         /// Return the number of signatures on a proposal.
@@ -1126,7 +1152,7 @@ mod contract {
                 LEDGER_BUMP_AMOUNT,
             );
 
-            events::threshold_change_proposed(&env, proposal_id, &proposer, new_threshold);
+            events::threshold_change_proposed(&env, proposal_id, &proposer);
             Ok(proposal_id)
         }
 

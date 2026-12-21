@@ -259,6 +259,7 @@ The contract supports **multiple beneficiaries per deployed instance**: `initial
 | `get_signer_weight` | `env: Env, signer: Address` | `u32` | None |
 | `is_signer` | `env: Env, address: Address` | `bool` | None |
 | `get_transaction` | `env: Env, tx_id: u64` | `Option<Transaction>` | None |
+| `get_pending_proposals` | `env: Env` | `Vec<Transaction>` | None |
 | `signature_count` | `env: Env, tx_id: u64` | `Option<u32>` | None |
 | `cleanup_expired` | `env: Env, tx_id: u64` | `Result<(), MultisigError>` | `TransactionNotFound`, `AlreadyExecuted`, `NotYetExpired` |
 | `garbage_collect_expired` | `env: Env, tx_ids: Vec<u64>` | `Result<u32, MultisigError>` | `NotInitialized` |
