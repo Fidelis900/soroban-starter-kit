@@ -36,12 +36,6 @@ pub enum DataKey {
     TreasuryAddress,
     /// Carried-over prize pool balance from a no-winner rollover (instance storage, i128).
     RolloverBalance,
-    /// Total number of tickets sold across all participants (instance storage).
-    TotalTickets,
-    /// Per-index participant address entry (persistent storage).
-    Participant(u32),
-    /// Minimum number of distinct participants required for a draw (instance storage).
-    MinParticipants,
 }
 
 #[contracttype]
@@ -68,4 +62,16 @@ pub struct LotteryInfo {
 #[derive(Clone)]
 pub struct Commit {
     pub hash: BytesN<32>,
+}
+
+/// Core lottery configuration returned by `get_config`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotteryConfig {
+    /// Price of a single ticket, in the lottery token's smallest unit.
+    pub ticket_price: i128,
+    /// Fee in basis points (0–9999) deducted from the prize pool before payouts.
+    pub fee_bps: u32,
+    /// Number of ledgers between the reveal deadline and the draw.
+    pub draw_delay: u32,
 }
