@@ -53,7 +53,7 @@ just --list
 | **Multisig** | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
 | **Subscription** | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
 | **Timelock** | Time-locked token release to a beneficiary | Team token locks, delayed payments, governance timelocks | ✅ Complete |
-| **NFT** | Non-fungible token with admin minting and optional supply cap | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
+| **NFT** ([docs](docs/nft.md)) | Non-fungible token with admin minting, optional supply cap, soulbound mode, and royalty reporting | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
 | **DAO** ([docs](docs/dao.md)) | On-chain governance with token-weighted voting | Protocol upgrades, treasury management, community decisions | ✅ Complete |
 | **Swap** | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
@@ -123,6 +123,7 @@ just --list
 - **TTL Management**: Instance storage TTL is extended on every interaction
 
 ### NFT Contract Features
+- **Detailed Documentation**: Full minting modes (including soulbound), transfer, approval, burning, and royalty rules in [docs/nft.md](docs/nft.md)
 - **Unique Token Ownership**: Each token ID maps to exactly one owner tracked in persistent storage
 - **Admin-Controlled Minting**: Only the admin may mint new tokens; optional supply cap enforced at mint time
 - **Standard Operations**: `mint`, `transfer`, `burn`, `approve`, `transfer_from` matching ERC-721 semantics
@@ -394,6 +395,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [System Architecture](docs/architecture.md) — High-level design, contract relationships, storage tiers, event model, and admin framework
 - [Contract API Reference](docs/contract-api.md) — Full public API for all contracts (parameters, return types, errors)
 - [DAO Guide](docs/dao.md) — Proposal lifecycle, voting power and delegation, guardian veto, and timelock execution delay
+- [NFT Guide](docs/nft.md) — Minting modes, soulbound rules, transfers, approvals, burning, and royalty calculation
 - [Marketplace Guide](docs/marketplace.md) — Listing types (Dutch auctions, bundles, collections), offer flows, fees, and royalty distribution
 - [Upgrade Guide](docs/upgrade-guide.md) — Step-by-step on-chain WASM upgrade with timelock and key rotation
 - [Upgrade Compatibility Matrix](docs/upgrade-compatibility-matrix.md) — Storage layouts and storage-breaking change categories per contract

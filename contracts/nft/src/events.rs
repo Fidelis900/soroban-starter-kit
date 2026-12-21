@@ -36,6 +36,13 @@ pub fn burned(env: &Env, from: &Address, token_id: u32) {
         .publish((Symbol::new(env, "burned"), from.clone()), token_id);
 }
 
+pub fn burn(env: &Env, token_id: u32, previous_owner: &Address, caller: &Address) {
+    env.events().publish(
+        (Symbol::new(env, "burn"), previous_owner.clone(), caller.clone()),
+        token_id,
+    );
+}
+
 pub fn approved(env: &Env, owner: &Address, spender: &Address, token_id: u32) {
     env.events().publish(
         (Symbol::new(env, "approved"), owner.clone(), spender.clone()),

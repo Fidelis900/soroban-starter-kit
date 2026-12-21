@@ -26,6 +26,8 @@ pub enum NftError {
     RoyaltyTooHigh = 13,
     /// Batch mint count does not match the number of provided URIs.
     BatchLengthMismatch = 14,
+    /// A token URI was empty or otherwise invalid.
+    InvalidUri = 15,
 }
 
 impl_display_error!(
@@ -44,6 +46,7 @@ impl_display_error!(
     NonTransferable         => "token is soulbound and non-transferable",
     RoyaltyTooHigh          => "royalty bps exceeds 1 500 (15 %)",
     BatchLengthMismatch     => "batch count does not match uri count",
+    InvalidUri              => "invalid token uri",
 );
 
 #[cfg(test)]
@@ -71,7 +74,8 @@ NftError::InvalidRoyalty = {}\n\
 NftError::RoyaltyRecipientMissing = {}\n\
 NftError::NonTransferable = {}\n\
 NftError::RoyaltyTooHigh = {}\n\
-NftError::BatchLengthMismatch = {}\n",
+NftError::BatchLengthMismatch = {}\n\
+NftError::InvalidUri = {}\n",
             NftError::NotAuthorized as u32,
             NftError::AlreadyInitialized as u32,
             NftError::NotInitialized as u32,
@@ -86,6 +90,7 @@ NftError::BatchLengthMismatch = {}\n",
             NftError::NonTransferable as u32,
             NftError::RoyaltyTooHigh as u32,
             NftError::BatchLengthMismatch as u32,
+            NftError::InvalidUri as u32,
         )
     }
 
