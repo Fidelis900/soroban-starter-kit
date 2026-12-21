@@ -225,6 +225,35 @@ where
     env.storage().instance().get(key).expect("key not found")
 }
 
+/// Requires `caller` to be the stored admin and to have authorized the call.
+///
+/// Compares `caller` against [`get_admin`] and returns the caller-supplied
+/// `err` when they differ, so every contract keeps its own error type.
+/// On match, `caller.require_auth()` is invoked.
+///
+/// # Panics
+///
+/// Panics if no admin has been stored (see [`get_admin`]).
+///
+/// # Examples
+///
+/// ```ignore
+/// use soroban_common::require_admin;
+///
+/// pub fn set_fee(env: Env, caller: Address, bps: u32) -> Result<(), MyError> {
+///     require_admin(&env, &caller, MyError::Unauthorized)?;
+///     // ... privileged logic ...
+///     Ok(())
+/// }
+/// ```
+pub fn require_admin<E>(env: &Env, caller: &Address, err: E) -> Result<(), E> {
+    if *caller != get_admin(env) {
+        return Err(err);
+    }
+    caller.require_auth();
+    Ok(())
+}
+
 /// Extends the TTL of instance storage by `extend_to` ledgers if the current
 /// TTL is below `threshold`.
 ///
@@ -344,9 +373,10 @@ pub const BPS_DENOMINATOR: i128 = 10_000;
 /// Compute a fee as `amount * bps / 10_000` with overflow-safe checked
 /// arithmetic.
 ///
-/// Returns `Some(fee)` when the multiplication does not overflow, or `None` if
-/// `amount * bps` would exceed `i128::MAX`.  Division truncates toward zero,
-/// matching the existing convention across the codebase.
+/// Returns `Some(fee)` when `bps <= 10_000` and the multiplication does not
+/// overflow. Returns `None` if `bps > 10_000` (a fee above 100 % is invalid)
+/// or if `amount * bps` would exceed `i128::MAX`.  Division truncates toward
+/// zero, matching the existing convention across the codebase.
 ///
 /// # Examples
 ///
@@ -361,10 +391,53 @@ pub const BPS_DENOMINATOR: i128 = 10_000;
 /// assert_eq!(apply_bps_fee(1_000_000, 10_000), Some(1_000_000));
 /// // Overflow → None
 /// assert_eq!(apply_bps_fee(i128::MAX, 10_000), None);
+/// // bps above 10 000 → None
+/// assert_eq!(apply_bps_fee(1_000_000, 10_001), None);
 /// ```
 #[must_use]
 pub fn apply_bps_fee(amount: i128, bps: u32) -> Option<i128> {
+    if bps as i128 > BPS_DENOMINATOR {
+        return None;
+    }
     mul_div(amount, bps as i128, BPS_DENOMINATOR).ok()
+}
+
+/// Compute `amount * bps / denominator`, saturating instead of panicking.
+///
+/// # Rounding
+///
+/// Division truncates toward zero (same as [`apply_bps_fee`]).
+///
+/// # Saturation
+///
+/// - If `amount * bps` overflows, the product saturates to `i128::MAX` /
+///   `i128::MIN` (by sign) before division.
+/// - If `denominator == 0`, returns `i128::MAX` / `i128::MIN` by the sign of
+///   `amount * bps`, or `0` when the product is zero.
+///
+/// Existing fee call sites can use `bps_mul_div(amount, bps, BPS_DENOMINATOR)`
+/// where saturation is preferred over the `None` returned by [`apply_bps_fee`].
+///
+/// # Examples
+///
+/// ```ignore
+/// use soroban_common::{bps_mul_div, BPS_DENOMINATOR};
+///
+/// assert_eq!(bps_mul_div(1_000_000, 250, BPS_DENOMINATOR), 25_000);
+/// assert_eq!(bps_mul_div(999, 1, BPS_DENOMINATOR), 0); // truncates
+/// assert_eq!(bps_mul_div(i128::MAX, 10_000, 1), i128::MAX); // saturates
+/// ```
+#[must_use]
+pub fn bps_mul_div(amount: i128, bps: u32, denominator: i128) -> i128 {
+    let product = amount.saturating_mul(bps as i128);
+    if denominator == 0 {
+        return match product.signum() {
+            1 => i128::MAX,
+            -1 => i128::MIN,
+            _ => 0,
+        };
+    }
+    product.checked_div(denominator).unwrap_or(i128::MAX)
 }
 
 // ─── Commit-reveal hashing helpers (#887) ────────────────────────────────────

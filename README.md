@@ -400,6 +400,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [Testing Strategy](docs/testing-strategy.md) — Coverage matrix (unit/property/fuzz/integration) by contract
 - [Gas / Compute Unit Costs](docs/gas-costs.md) — Measured and estimated CU costs per contract function
 - [Getting Started Tutorial](docs/getting-started-tutorial.md) — End-to-end guide to building, testing, optimizing, and deploying your first custom contract
+- [Common Helpers](docs/common-helpers.md) — TTL bumping thresholds, reentrancy guard semantics, and pagination in `soroban-common`
 - [Storage, TTL & State Archival Runbook](docs/storage-ttl-runbook.md) — Instance vs persistent TTL management, rent cost estimation, TTL renewal patterns, and archive restoration procedures
 - [Escrow Dispute Resolution Runbook](docs/escrow-disputes.md) — Raising disputes, arbiter resolution, timeout claims, and cancellation rules
 - [Soroban Documentation](https://soroban.stellar.org/docs)
