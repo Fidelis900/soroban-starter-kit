@@ -398,11 +398,11 @@ mod contract {
 
         /// Alias for execute_transaction to match issue naming.
         pub fn execute_proposal(env: Env, proposal_id: u64) -> Result<Val, MultisigError> {
-            Self::execute_phase(&env, proposal_id)
+            Self::execute_proposal_internal(&env, proposal_id)
         }
 
         pub fn execute_proposal_u32(env: Env, proposal_id: u32) -> Result<Val, MultisigError> {
-            Self::execute_phase(&env, proposal_id as u64)
+            Self::execute_proposal_internal(&env, proposal_id as u64)
         }
 
         /// Execute multiple already-approved proposals in a single transaction (#826).
@@ -445,7 +445,7 @@ mod contract {
             }
 
             for tx_id in proposal_ids.iter() {
-                Self::execute_phase(&env, tx_id);
+                Self::execute_proposal_internal(&env, tx_id);
                 executed_ids.push_back(tx_id);
             }
 
@@ -835,6 +835,16 @@ mod contract {
         /// Phase 3 — verify accumulated weight meets threshold and execute.
         #[inline]
         fn execute_phase(env: &Env, tx_id: u64) -> Result<Val, MultisigError> {
+            Self::execute_proposal_internal(env, tx_id)
+        }
+
+        /// Single internal executor shared by the u64 and u32 public entry points.
+        ///
+        /// Resolves the proposal, validates it (exists, not executed, not
+        /// expired, threshold met, unique signatures), marks it executed and
+        /// invokes the target contract.
+        #[inline]
+        fn execute_proposal_internal(env: &Env, tx_id: u64) -> Result<Val, MultisigError> {
             Self::validate_executable(env, tx_id)?;
 
             let mut transaction = Self::get_required_transaction(env, tx_id)?;
@@ -1084,6 +1094,8 @@ mod contract {
             };
             validate_threshold(new_threshold, total)?;
 
+            // Existing proposals are left untouched; only new proposals are
+            // validated against the current total signer weight.
             let proposal_id: u64 = env
                 .storage()
                 .instance()

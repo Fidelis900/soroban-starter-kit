@@ -50,7 +50,7 @@ just --list
 | **Escrow** | Two-party escrow with timeout and refund mechanism | P2P trading, service payments, milestone payments | ✅ Complete |
 | **Vesting** | Token vesting with cliff + linear release schedule | Team allocations, investor lockups, employee grants | ✅ Complete |
 | **Staking** | Token staking with proportional reward distribution | DeFi yield, protocol incentives, liquidity mining | ✅ Complete |
-| **Multisig** | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
+| **Multisig** ([docs](docs/multisig.md)) | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
 | **Subscription** | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
 | **Timelock** | Time-locked token release to a beneficiary | Team token locks, delayed payments, governance timelocks | ✅ Complete |
 | **NFT** | Non-fungible token with admin minting and optional supply cap | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
@@ -107,6 +107,7 @@ just --list
 - **TTL Management**: Both instance and persistent storage entries are extended on each interaction
 
 ### Multisig Contract Features
+- **Detailed Documentation**: Full signer management, threshold, spending limit, validity window, and execution rules in [docs/multisig.md](docs/multisig.md)
 - **N-of-M Authorization**: Configure any valid threshold across unique signers
 - **Signer Management**: Add or remove signers with threshold-approved changes
 - **Transaction Proposals**: Store target contract, function, and arguments
@@ -394,6 +395,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [System Architecture](docs/architecture.md) — High-level design, contract relationships, storage tiers, event model, and admin framework
 - [Contract API Reference](docs/contract-api.md) — Full public API for all contracts (parameters, return types, errors)
 - [DAO Guide](docs/dao.md) — Proposal lifecycle, voting power and delegation, guardian veto, and timelock execution delay
+- [Multisig Guide](docs/multisig.md) — Signer management, thresholds, per-token spending limits, proposal validity windows, and bulk execution rules
 - [Marketplace Guide](docs/marketplace.md) — Listing types (Dutch auctions, bundles, collections), offer flows, fees, and royalty distribution
 - [Upgrade Guide](docs/upgrade-guide.md) — Step-by-step on-chain WASM upgrade with timelock and key rotation
 - [Upgrade Compatibility Matrix](docs/upgrade-compatibility-matrix.md) — Storage layouts and storage-breaking change categories per contract

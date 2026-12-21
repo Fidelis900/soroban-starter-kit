@@ -23,7 +23,10 @@ pub enum DataKey {
     RoyaltyBps,
     /// Collection-level default royalty recipient.
     RoyaltyRecipient,
-    /// Number of tokens burned so far. Active supply is `TotalSupply - Burned`.
+    /// Cumulative number of tokens burned so far (instance storage).
+    ///
+    /// Active supply is `TotalSupply - Burned`. Read via
+    /// [`crate::NftContract::total_burned`].
     Burned,
     /// Persistent: collection-wide operator approval `(owner, operator) -> bool`.
     OperatorApproval(Address, Address),
