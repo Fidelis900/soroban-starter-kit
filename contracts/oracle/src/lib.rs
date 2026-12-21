@@ -480,6 +480,8 @@ mod contract {
         /// - [`OracleError::NotInitialized`] if not yet set up.
         /// - [`OracleError::Unauthorized`] if `admin` is not the configured admin.
         /// - [`OracleError::InvalidStalenessThreshold`] if `min_quorum` is zero.
+        /// - [`OracleError::QuorumExceedsPublishers`] if `min_quorum` is greater than
+        ///   the number of configured publishers.
         pub fn set_min_quorum(
             env: Env,
             admin: Address,
@@ -492,6 +494,15 @@ mod contract {
             }
             if min_quorum == 0 {
                 return Err(OracleError::InvalidStalenessThreshold);
+            }
+
+            let publishers: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&Publishers)
+                .unwrap_or(Vec::new(&env));
+            if min_quorum > publishers.len() {
+                return Err(OracleError::QuorumExceedsPublishers);
             }
 
             env.storage().instance().set(&MinQuorum, &min_quorum);
