@@ -48,7 +48,7 @@ just --list
 |----------|-------------|-----------|---------|
 | **Token** | Custom fungible token with mint/burn/admin controls | DeFi tokens, governance tokens, utility tokens | ✅ Complete |
 | **Escrow** | Two-party escrow with timeout and refund mechanism | P2P trading, service payments, milestone payments | ✅ Complete |
-| **Vesting** | Token vesting with cliff + linear release schedule | Team allocations, investor lockups, employee grants | ✅ Complete |
+| **Vesting** ([docs](docs/vesting.md)) | Linear, tranche, and milestone vesting schedules | Team allocations, investor lockups, employee grants | ✅ Complete |
 | **Staking** | Token staking with proportional reward distribution | DeFi yield, protocol incentives, liquidity mining | ✅ Complete |
 | **Multisig** ([docs](docs/multisig.md)) | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
 | **Subscription** | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |

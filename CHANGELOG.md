@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- [Vesting guide](docs/vesting.md) covering schedules, claims, revocation, and beneficiary rotation (#1683)
 - Escrow: admin-configurable basis-point protocol fee (`set_fee_config` / `get_fee_config`), deducted from `release_to_seller` and `release_partial` and routed to a treasury address. Only the escrow's platform admin (set at `initialize*` time, not the buyer or seller) may change it. `fee_bps` is capped at 10 000 (100%); exceeding it returns `EscrowError::FeeTooHigh`.
 - Escrow: multi-milestone escrows (`initialize_with_milestones` / `release_milestone` / `get_milestones`), each milestone releasable independently and fee-deducted the same way as a full release.
 - `cargo audit` security scanning job in CI workflow (#238)
