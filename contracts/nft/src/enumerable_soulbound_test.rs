@@ -251,6 +251,105 @@ fn test_soulbound_token_blocks_transfer_and_transfer_from() {
     assert_eq!(client.owner_of(&1), alice);
     assert_eq!(owned_tokens(&client, &alice), [1]);
     assert_eq!(client.balance_of(&bob), 0);
+
+    // Approvals granted before the rejected transfers are still in place.
+    assert_eq!(client.get_approved(&1), Some(bob.clone()));
+    assert!(client.is_approved_for_all(&alice, &bob));
+}
+
+#[test]
+fn test_rejected_soulbound_transfer_preserves_owner_approvals_and_index() {
+    let env = Env::default();
+    let client = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
+
+    client.mint_with_soulbound(
+        &alice,
+        &1,
+        &String::from_str(&env, "ipfs://badge"),
+        &None,
+        &None,
+        &true,
+    );
+    mint(&env, &client, &alice, 2);
+    client.approve(&1, &bob);
+    client.set_approval_for_all(&alice, &carol, &true);
+
+    assert_eq!(
+        client.try_transfer(&alice, &bob, &1),
+        Err(Ok(NftError::NonTransferable))
+    );
+    assert_eq!(
+        client.try_transfer_from(&bob, &alice, &bob, &1),
+        Err(Ok(NftError::NonTransferable))
+    );
+    assert_eq!(
+        client.try_transfer_from(&carol, &alice, &carol, &1),
+        Err(Ok(NftError::NonTransferable))
+    );
+
+    // Owner, index and balances are untouched.
+    assert_eq!(client.owner_of(&1), alice);
+    assert_eq!(client.balance_of(&alice), 2);
+    assert_eq!(client.balance_of(&bob), 0);
+    assert_eq!(client.balance_of(&carol), 0);
+    assert_eq!(owned_tokens(&client, &alice), [1, 2]);
+
+    // Single-token and operator approvals survive the rejections.
+    assert_eq!(client.get_approved(&1), Some(bob.clone()));
+    assert!(client.is_approved_for_all(&alice, &carol));
+
+    // A non-soulbound token in the same collection still moves normally.
+    client.transfer(&alice, &bob, &2);
+    assert_eq!(client.owner_of(&2), bob);
+    assert_eq!(owned_tokens(&client, &alice), [1]);
+    assert_eq!(owned_tokens(&client, &bob), [2]);
+}
+
+#[test]
+fn test_batch_with_soulbound_token_reverts_without_mutation() {
+    let env = Env::default();
+    let client = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint_with_soulbound(
+        &alice,
+        &1,
+        &String::from_str(&env, "ipfs://badge"),
+        &None,
+        &None,
+        &true,
+    );
+    mint(&env, &client, &alice, 2);
+    mint(&env, &client, &alice, 3);
+    client.approve(&2, &bob);
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(2u32);
+    batch.push_back(1u32);
+    batch.push_back(3u32);
+    assert_eq!(
+        client.try_transfer_batch(&alice, &bob, &batch),
+        Err(Ok(NftError::NonTransferable))
+    );
+
+    // No token in the batch moved, even the transferable ones.
+    assert_eq!(client.owner_of(&1), alice);
+    assert_eq!(client.owner_of(&2), alice);
+    assert_eq!(client.owner_of(&3), alice);
+    assert_eq!(client.balance_of(&alice), 3);
+    assert_eq!(client.balance_of(&bob), 0);
+    assert_eq!(owned_tokens(&client, &alice), [1, 2, 3]);
+    assert_eq!(client.get_approved(&2), Some(bob.clone()));
+
+    // The transferable tokens can still be moved individually afterwards.
+    client.transfer(&alice, &bob, &2);
+    client.transfer(&alice, &bob, &3);
+    assert_eq!(owned_tokens(&client, &alice), [1]);
+    assert_eq!(owned_tokens(&client, &bob), [2, 3]);
 }
 
 #[test]

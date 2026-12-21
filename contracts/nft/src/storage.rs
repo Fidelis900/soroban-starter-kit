@@ -90,3 +90,15 @@ pub struct BatchMinted {
     /// Number of tokens minted in the batch.
     pub count: u32,
 }
+
+/// Payload emitted once per successful [`NftContract::burn`] call.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Burn {
+    /// Token id that was burned.
+    pub token_id: u32,
+    /// Owner of the token immediately before the burn.
+    pub previous_owner: Address,
+    /// Address that invoked the burn.
+    pub caller: Address,
+}

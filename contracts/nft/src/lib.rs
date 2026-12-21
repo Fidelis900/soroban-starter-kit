@@ -143,6 +143,28 @@ fn is_authorized_spender(env: &Env, spender: &Address, owner: &Address, token_id
         .is_some_and(|approved| &approved == spender)
 }
 
+/// Single authorization check shared by every token-movement path.
+///
+/// Loads the token's owner, rejects soulbound tokens, verifies that `from` is
+/// the current owner, and verifies that `spender` is the owner, the approved
+/// spender for `token_id`, or a collection-wide operator.
+fn require_transfer_authorization(
+    env: &Env,
+    spender: &Address,
+    from: &Address,
+    token_id: u32,
+) -> Result<(), NftError> {
+    let owner = load_owner(env, token_id)?;
+    require_transferable(env, token_id)?;
+    if &owner != from {
+        return Err(NftError::NotOwner);
+    }
+    if !is_authorized_spender(env, spender, &owner, token_id) {
+        return Err(NftError::NotApproved);
+    }
+    Ok(())
+}
+
 fn collection_soulbound(env: &Env) -> bool {
     env.storage()
         .instance()
@@ -163,6 +185,14 @@ fn token_soulbound(env: &Env, token_id: u32) -> bool {
 fn require_transferable(env: &Env, token_id: u32) -> Result<(), NftError> {
     if token_soulbound(env, token_id) {
         return Err(NftError::NonTransferable);
+    }
+    Ok(())
+}
+
+/// Reject empty metadata URIs (issue #1640).
+fn require_valid_uri(token_uri: &String) -> Result<(), NftError> {
+    if token_uri.is_empty() {
+        return Err(NftError::InvalidTokenId);
     }
     Ok(())
 }
@@ -361,6 +391,7 @@ mod contract {
         ///
         /// Returns [`NftError::NotInitialized`] if the contract has not been set up.
         /// Returns [`NftError::TokenAlreadyMinted`] if `token_id` is already taken.
+        /// Returns [`NftError::InvalidTokenId`] if `token_uri` is empty.
         /// Returns [`NftError::SupplyCapReached`] if minting would exceed the max supply.
         /// Returns [`NftError::InvalidRoyalty`] if `token_royalty_bps > MAX_ROYALTY_BPS`.
         /// Returns [`NftError::RoyaltyRecipientMissing`] if `token_royalty_bps > 0` but
@@ -409,6 +440,7 @@ mod contract {
             if env.storage().persistent().has(&TokenKey::Owner(token_id)) {
                 return Err(NftError::TokenAlreadyMinted);
             }
+            require_valid_uri(&token_uri)?;
             validate_royalty(token_royalty_bps, &token_royalty_recipient)?;
             let new_total = check_supply_cap(&env, 1)?;
 
@@ -458,6 +490,7 @@ mod contract {
         /// # Errors
         ///
         /// Returns [`NftError::NotInitialized`] if the contract has not been set up.
+        /// Returns [`NftError::InvalidTokenId`] if any URI in `uris` is empty.
         /// Returns [`NftError::SupplyCapReached`] if minting would exceed the max supply.
         pub fn mint_batch(env: Env, to: Address, uris: Vec<String>) -> Result<Vec<u32>, NftError> {
             require_initialized(&env)?;
@@ -466,6 +499,10 @@ mod contract {
             let count = uris.len();
             if count == 0 {
                 return Ok(Vec::new(&env));
+            }
+            // Validate every URI before writing anything so the batch stays atomic.
+            for uri in uris.iter() {
+                require_valid_uri(&uri)?;
             }
             let new_total = check_supply_cap(&env, count)?;
 
@@ -518,11 +555,13 @@ mod contract {
             require_initialized(&env)?;
             from.require_auth();
 
-            let owner = load_owner(&env, token_id)?;
+            // Reject soulbound tokens before touching ownership or approvals.
             require_transferable(&env, token_id)?;
+            let owner = load_owner(&env, token_id)?;
             if owner != from {
                 return Err(NftError::NotOwner);
             }
+            require_transfer_authorization(&env, &from, &from, token_id)?;
 
             move_token(&env, &from, &to, token_id)?;
             bump_instance(&env);
@@ -552,14 +591,16 @@ mod contract {
             require_initialized(&env)?;
             spender.require_auth();
 
-            let owner = load_owner(&env, token_id)?;
+            // Reject soulbound tokens before touching ownership or approvals.
             require_transferable(&env, token_id)?;
+            let owner = load_owner(&env, token_id)?;
             if owner != from {
                 return Err(NftError::NotOwner);
             }
             if !is_authorized_spender(&env, &spender, &owner, token_id) {
                 return Err(NftError::NotApproved);
             }
+            require_transfer_authorization(&env, &spender, &from, token_id)?;
 
             move_token(&env, &from, &to, token_id)?;
             bump_instance(&env);
@@ -587,20 +628,21 @@ mod contract {
             require_initialized(&env)?;
             from.require_auth();
 
+            // Validate every token (existence, soulbound flag, ownership) before
+            // applying any transfer so a soulbound token leaves state untouched.
             for token_id in token_ids.iter() {
-                let owner = load_owner(&env, token_id)?;
                 require_transferable(&env, token_id)?;
+                let owner = load_owner(&env, token_id)?;
                 if owner != from {
                     return Err(NftError::NotOwner);
                 }
+                require_transfer_authorization(&env, &from, &from, token_id)?;
             }
 
             for token_id in token_ids.iter() {
                 // Re-check so a duplicated id cannot be moved twice and corrupt
                 // the index; any failure reverts the whole batch.
-                if load_owner(&env, token_id)? != from {
-                    return Err(NftError::NotOwner);
-                }
+                require_transfer_authorization(&env, &from, &from, token_id)?;
                 move_token(&env, &from, &to, token_id)?;
             }
             bump_instance(&env);
@@ -655,6 +697,10 @@ mod contract {
         /// approval, soulbound and royalty data, removes it from the owner's
         /// enumerable list, and decrements the supply.
         ///
+        /// Emits a `Burn` event carrying the token id, the previous owner and
+        /// the caller (issue #1639). No event is emitted when authorization
+        /// fails.
+        ///
         /// # Errors
         ///
         /// Returns [`NftError::NotInitialized`] if the contract has not been set up.
@@ -686,7 +732,7 @@ mod contract {
                 .set(&DataKey::Burned, &current_burned(&env).saturating_add(1));
 
             bump_instance(&env);
-            events::burned(&env, &owner, token_id);
+            events::burned(&env, &owner, &caller, token_id);
             Ok(())
         }
 
