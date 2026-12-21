@@ -91,3 +91,25 @@ pub struct ThresholdChangeProposal {
 pub fn get_weight(weights: &Map<Address, u32>, signer: &Address) -> u32 {
     weights.get(signer.clone()).unwrap_or(1)
 }
+
+/// Compute the total voting weight of all `signers`, using the per-signer
+/// weights map when present and defaulting to 1 for signers without an entry.
+/// Saturates at `u32::MAX` so an oversized configuration can never wrap.
+pub fn total_signer_weight(signers: &Vec<Address>, weights: &Map<Address, u32>) -> u32 {
+    let mut total: u32 = 0;
+    for signer in signers.iter() {
+        total = total.saturating_add(get_weight(weights, &signer));
+    }
+    total
+}
+
+/// Returns `true` when `threshold` is a valid threshold for the given signer
+/// configuration, i.e. it is at least 1 and does not exceed the total weight
+/// of all signers.
+pub fn is_valid_threshold(
+    signers: &Vec<Address>,
+    weights: &Map<Address, u32>,
+    threshold: u32,
+) -> bool {
+    threshold > 0 && threshold <= total_signer_weight(signers, weights)
+}

@@ -233,6 +233,13 @@ fn current_supply(env: &Env) -> u32 {
         .unwrap_or(0)
 }
 
+fn current_burned(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::Burned)
+        .unwrap_or(0)
+}
+
 /// Fail with `SupplyCapReached` if minting `count` more tokens would exceed the cap.
 fn check_supply_cap(env: &Env, count: u32) -> Result<u32, NftError> {
     let new_total = current_supply(env)
@@ -720,6 +727,9 @@ mod contract {
             env.storage()
                 .instance()
                 .set(&DataKey::TotalSupply, &current_supply(&env).saturating_sub(1));
+            env.storage()
+                .instance()
+                .set(&DataKey::Burned, &current_burned(&env).saturating_add(1));
 
             bump_instance(&env);
             events::burned(&env, &owner, &caller, token_id);
@@ -918,6 +928,16 @@ mod contract {
         #[must_use]
         pub fn total_supply(env: Env) -> u32 {
             current_supply(&env)
+        }
+
+        /// Return the cumulative number of tokens burned since initialization
+        /// (issue #1637).
+        ///
+        /// Incremented by one on every successful [`NftContract::burn`]. Returns
+        /// `0` before any token has been burned.
+        #[must_use]
+        pub fn total_burned(env: Env) -> u32 {
+            current_burned(&env)
         }
     }
 }

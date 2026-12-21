@@ -47,13 +47,13 @@ pub enum MultisigError {
     /// The signer has already approved the threshold-change proposal.
     AlreadyApprovedThresholdChange = 19,
     /// Duplicate signatures from the same signer were provided.
-    DuplicateSignature = 16,
+    DuplicateSignature = 20,
     /// The new signer is already an existing signer.
-    SignerAlreadyExists = 17,
+    SignerAlreadyExists = 21,
     /// The signer to replace does not exist.
-    SignerNotFound = 18,
+    SignerNotFound = 22,
     /// The batch of proposals is empty.
-    BatchEmpty = 19,
+    BatchEmpty = 23,
 }
 
 impl_display_error!(

@@ -1417,3 +1417,87 @@ fn test_enumerable_index_integrity() {
     assert_eq!(client.balance_of(&alice), 0);
     assert_eq!(client.balance_of(&bob), 3);
 }
+
+
+// ---------------------------------------------------------------------------
+// Total burned counter (#1637)
+// ---------------------------------------------------------------------------
+
+/// total_burned() returns zero on a freshly initialized contract.
+#[test]
+fn test_total_burned_initially_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+
+    assert_eq!(client.total_burned(), 0);
+}
+
+/// total_burned() increments by one for each burn.
+#[test]
+fn test_total_burned_increments_per_burn() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let owner = Address::generate(&env);
+
+    client.mint(&owner, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    assert_eq!(client.total_burned(), 0);
+
+    client.burn(&owner, &1);
+    assert_eq!(client.total_burned(), 1);
+    assert_eq!(client.total_supply(), 0);
+}
+
+/// total_burned() accumulates across multiple mints and burns.
+#[test]
+fn test_total_burned_accumulates_across_multiple_burns() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let owner = Address::generate(&env);
+
+    for id in 1u32..=3 {
+        client.mint(
+            &owner,
+            &id,
+            &String::from_str(&env, "ipfs://token"),
+            &None,
+            &None,
+        );
+    }
+    assert_eq!(client.total_supply(), 3);
+    assert_eq!(client.total_burned(), 0);
+
+    client.burn(&owner, &1);
+    assert_eq!(client.total_burned(), 1);
+    assert_eq!(client.total_supply(), 2);
+
+    client.burn(&owner, &2);
+    assert_eq!(client.total_burned(), 2);
+    assert_eq!(client.total_supply(), 1);
+
+    client.burn(&owner, &3);
+    assert_eq!(client.total_burned(), 3);
+    assert_eq!(client.total_supply(), 0);
+}
+
+/// total_burned() is unaffected by mints and transfers, only burns.
+#[test]
+fn test_total_burned_unaffected_by_mint_and_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = setup(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint(&alice, &1, &String::from_str(&env, "ipfs://1"), &None, &None);
+    client.mint(&alice, &2, &String::from_str(&env, "ipfs://2"), &None, &None);
+    client.transfer(&alice, &bob, &1);
+
+    assert_eq!(client.total_burned(), 0);
+
+    client.burn(&bob, &1);
+    assert_eq!(client.total_burned(), 1);
+    assert_eq!(client.total_supply(), 1);
+}

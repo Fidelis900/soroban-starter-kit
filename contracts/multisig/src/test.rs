@@ -1631,3 +1631,207 @@ fn execute_rejects_duplicate_signatures() {
         Err(Ok(MultisigError::DuplicateSignature))
     );
 }
+
+// ── #1634 threshold validation against total signer weight ───────────────────
+
+#[test]
+fn initialize_with_config_rejects_threshold_above_total_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let contract_address = env.register_contract(None, MultisigContract);
+    let client = MultisigContractClient::new(&env, &contract_address);
+
+    let weights = vec![
+        &env,
+        SignerWeight { signer: alice.clone(), weight: 2 },
+        SignerWeight { signer: bob.clone(), weight: 1 },
+    ];
+    // Total weight is 3; requesting 4 must be rejected.
+    assert_eq!(
+        client.try_initialize_with_config(
+            &vec![&env, alice, bob],
+            &4,
+            &Some(weights),
+        ),
+        Err(Ok(MultisigError::InvalidNewThreshold))
+    );
+}
+
+#[test]
+fn initialize_with_config_stores_valid_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let contract_address = env.register_contract(None, MultisigContract);
+    let client = MultisigContractClient::new(&env, &contract_address);
+
+    let weights = vec![
+        &env,
+        SignerWeight { signer: alice.clone(), weight: 2 },
+        SignerWeight { signer: bob.clone(), weight: 1 },
+    ];
+    client.initialize_with_config(
+        &vec![&env, alice, bob],
+        &3,
+        &Some(weights),
+    );
+
+    assert_eq!(client.get_threshold(), Some(3));
+}
+
+#[test]
+fn propose_threshold_change_rejects_threshold_above_total_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    // alice=3, bob=2, carol=1 → total weight 6.
+    let (client, alice, _, _) = create_weighted_multisig(&env);
+
+    assert_eq!(
+        client.try_propose_threshold_change(&alice, &7),
+        Err(Ok(MultisigError::InvalidNewThreshold))
+    );
+}
+
+#[test]
+fn propose_threshold_change_accepts_threshold_equal_to_total_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, alice, _, _) = create_weighted_multisig(&env);
+
+    let proposal_id = client.propose_threshold_change(&alice, &6);
+    let proposal = client.get_threshold_proposal(&proposal_id).unwrap();
+    assert_eq!(proposal.new_threshold, 6);
+}
+
+#[test]
+fn threshold_validation_does_not_affect_existing_proposals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, alice, bob, _, _) = create_multisig(&env);
+    let target = env.register_contract(None, CounterContract);
+
+    let tx_id = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 1u32.into_val(&env)],
+        &1_000u32,
+    );
+    client.sign_transaction(&bob, &tx_id);
+
+    // An oversized threshold proposal is rejected...
+    assert_eq!(
+        client.try_propose_threshold_change(&alice, &4),
+        Err(Ok(MultisigError::InvalidNewThreshold))
+    );
+    // ...but the pending proposal is still executable.
+    client.execute_transaction(&tx_id);
+    assert!(
+        client
+            .get_transaction(&tx_id)
+            .expect("transaction exists")
+            .executed
+    );
+}
+
+// ── #1636 unified proposal execution paths ───────────────────────────────────
+
+#[test]
+fn execute_proposal_and_u32_variant_behave_identically() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, alice, bob, _, _) = create_multisig(&env);
+    let target = env.register_contract(None, CounterContract);
+    let counter = CounterContractClient::new(&env, &target);
+
+    let tx0 = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 3u32.into_val(&env)],
+        &1_000u32,
+    );
+    client.sign_transaction(&bob, &tx0);
+    let tx1 = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 4u32.into_val(&env)],
+        &1_000u32,
+    );
+    client.sign_transaction(&bob, &tx1);
+
+    let r0 = client.execute_proposal(&tx0);
+    let r1 = client.execute_proposal_u32(&(tx1 as u32));
+    assert_eq!(u32::from_val(&env, &r0), 3);
+    assert_eq!(u32::from_val(&env, &r1), 4);
+    assert_eq!(counter.get(), 7);
+
+    // Both paths reject a second execution with the same error.
+    assert_eq!(
+        client.try_execute_proposal(&tx0).map(|_| ()),
+        Err(Ok(MultisigError::TransactionAlreadyExecuted))
+    );
+    assert_eq!(
+        client.try_execute_proposal_u32(&(tx1 as u32)).map(|_| ()),
+        Err(Ok(MultisigError::TransactionAlreadyExecuted))
+    );
+}
+
+#[test]
+fn execute_proposal_u32_rejects_threshold_not_met_like_u64_path() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, alice, _, _, _) = create_multisig(&env);
+    let target = env.register_contract(None, CounterContract);
+
+    let tx_id = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 1u32.into_val(&env)],
+        &1_000u32,
+    );
+
+    assert_eq!(
+        client.try_execute_proposal(&tx_id).map(|_| ()),
+        Err(Ok(MultisigError::ThresholdNotMet))
+    );
+    assert_eq!(
+        client.try_execute_proposal_u32(&(tx_id as u32)).map(|_| ()),
+        Err(Ok(MultisigError::ThresholdNotMet))
+    );
+}
+
+#[test]
+fn execute_batch_u32_returns_per_id_results() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, alice, bob, _, _) = create_multisig(&env);
+    let target = env.register_contract(None, CounterContract);
+    let counter = CounterContractClient::new(&env, &target);
+
+    let tx0 = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 1u32.into_val(&env)],
+        &1_000u32,
+    );
+    client.sign_transaction(&bob, &tx0);
+    let tx1 = client.propose_transaction(
+        &alice,
+        &target,
+        &Symbol::new(&env, "increment"),
+        &vec![&env, 2u32.into_val(&env)],
+        &1_000u32,
+    );
+    client.sign_transaction(&bob, &tx1);
+
+    let results = client.execute_batch_u32(&vec![&env, tx0 as u32, tx1 as u32]);
+    assert_eq!(results.len(), 2);
+    assert_eq!(counter.get(), 3);
+}
