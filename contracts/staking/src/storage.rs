@@ -123,6 +123,24 @@ pub struct UnbondRequest {
     pub available_at: u32,
 }
 
+/// Current reward configuration returned by `get_reward_params`.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct RewardParams {
+    /// Fixed emission rate in reward tokens per ledger (from `set_reward_rate`).
+    pub reward_rate: i128,
+    /// Ledger sequence at which the current fixed emission period ends.
+    pub period_end: u32,
+    /// Base emission rate used by dynamic APY decay (from `set_reward_params`).
+    pub base_rate: i128,
+    /// Total-staked threshold above which dynamic APY decay applies.
+    pub saturation_threshold: i128,
+    /// Decay factor in basis points (`0..=10_000`) for dynamic APY decay.
+    pub decay_factor_bps: i128,
+    /// Emergency unstake penalty in basis points.
+    pub emergency_penalty_bps: i128,
+}
+
 /// Computes the dynamic reward rate (reward tokens per ledger) given the
 /// current total staked amount.
 ///
