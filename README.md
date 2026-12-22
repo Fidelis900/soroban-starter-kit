@@ -51,7 +51,7 @@ just --list
 | **Vesting** | Token vesting with cliff + linear release schedule | Team allocations, investor lockups, employee grants | ✅ Complete |
 | **Staking** | Token staking with proportional reward distribution | DeFi yield, protocol incentives, liquidity mining | ✅ Complete |
 | **Multisig** ([docs](docs/multisig.md)) | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
-| **Subscription** | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
+| **Subscription** ([docs](docs/subscription.md)) | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
 | **Timelock** | Time-locked token release to a beneficiary | Team token locks, delayed payments, governance timelocks | ✅ Complete |
 | **NFT** ([docs](docs/nft.md)) | Non-fungible token with admin minting, optional supply cap, soulbound mode, and royalty reporting | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
 | **DAO** ([docs](docs/dao.md)) | On-chain governance with token-weighted voting | Protocol upgrades, treasury management, community decisions | ✅ Complete |
@@ -399,6 +399,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [Multisig Guide](docs/multisig.md) — Signer management, thresholds, per-token spending limits, proposal validity windows, and bulk execution rules
 - [NFT Guide](docs/nft.md) — Minting modes, soulbound rules, transfers, approvals, burning, and royalty calculation
 - [Marketplace Guide](docs/marketplace.md) — Listing types (Dutch auctions, bundles, collections), offer flows, fees, and royalty distribution
+- [Subscription Guide](docs/subscription.md) — Billing cycles, plan changes and proration, grace periods, and provider withdrawal
 - [Upgrade Guide](docs/upgrade-guide.md) — Step-by-step on-chain WASM upgrade with timelock and key rotation
 - [Upgrade Compatibility Matrix](docs/upgrade-compatibility-matrix.md) — Storage layouts and storage-breaking change categories per contract
 - [Access-Control Reference](docs/access-control-reference.md) — Entry point -> role `require_auth` table for every contract
