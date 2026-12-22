@@ -83,6 +83,14 @@ fn ledgers_until_stale(updated_at: u32, heartbeat: u32, now: u32) -> Option<u32>
     heartbeat.checked_sub(age)
 }
 
+/// Returns `true` when a timestamp-based value is older than `max_age_seconds`.
+///
+/// This is the shared staleness rule for timestamp-priced getters:
+/// stale when `now.saturating_sub(updated_at) > max_age_seconds`.
+fn is_timestamp_stale(updated_at: u64, now: u64, max_age_seconds: u64) -> bool {
+    now.saturating_sub(updated_at) > max_age_seconds
+}
+
 /// Whether `remaining` ledgers fall within the last [`HEARTBEAT_WARNING_BPS`]
 /// of a `heartbeat`-ledger window.
 #[allow(clippy::arithmetic_side_effects)]
@@ -423,12 +431,9 @@ mod contract {
         pub fn get_price_checked(env: Env, max_age: u64) -> Result<i128, OracleError> {
             let price: i128 = get_required(&env, &Price)?;
             let updated_at_timestamp: u64 = get_required(&env, &UpdatedAtTimestamp)?;
+            let now = env.ledger().timestamp();
 
-            let age = env
-                .ledger()
-                .timestamp()
-                .saturating_sub(updated_at_timestamp);
-            if age > max_age {
+            if is_timestamp_stale(updated_at_timestamp, now, max_age) {
                 return Err(OracleError::StalePrice);
             }
 
@@ -660,8 +665,7 @@ mod contract {
                     .persistent()
                     .get::<_, PublisherSubmission>(&Submission(publisher))
                 {
-                    let age = now.saturating_sub(submission.timestamp);
-                    if age <= max_staleness_seconds {
+                    if !is_timestamp_stale(submission.timestamp, now, max_staleness_seconds) {
                         prices.push_back(submission.price);
                     }
                 }
@@ -714,11 +718,10 @@ mod contract {
                 .unwrap_or(Vec::new(&env));
 
             let now = env.ledger().timestamp();
-            let cutoff = now.saturating_sub(window);
 
             let mut in_window: Vec<PriceObservation> = Vec::new(&env);
             for observation in history.iter() {
-                if observation.timestamp >= cutoff {
+                if !is_timestamp_stale(observation.timestamp, now, window) {
                     in_window.push_back(observation);
                 }
             }
@@ -854,8 +857,7 @@ mod contract {
                 .get(&price_key)
                 .ok_or(OracleError::AssetNotFound)?;
 
-            let age = env.ledger().sequence().saturating_sub(updated_at);
-            if age > threshold {
+            if ledgers_until_stale(updated_at, threshold, env.ledger().sequence()).is_none() {
                 return Err(OracleError::StalePrice);
             }
 
@@ -956,10 +958,9 @@ mod contract {
                 .get(&AssetHistory(asset))
                 .unwrap_or(Vec::new(&env));
             let now = env.ledger().timestamp();
-            let cutoff = now.saturating_sub(window);
             let mut in_window: Vec<PriceObservation> = Vec::new(&env);
             for observation in history.iter() {
-                if observation.timestamp >= cutoff {
+                if !is_timestamp_stale(observation.timestamp, now, window) {
                     in_window.push_back(observation);
                 }
             }
