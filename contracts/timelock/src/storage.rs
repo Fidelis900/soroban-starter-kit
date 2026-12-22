@@ -72,6 +72,8 @@ pub enum DataKey {
     GracePeriod,
     /// Queued governance transaction (tx hash -> [`QueuedTransaction`]).
     QueuedTx(BytesN<32>),
+    /// Vesting cliff ledger; nothing is releasable before it.
+    Cliff,
 }
 
 /// Lifecycle state of a queued governance transaction.
