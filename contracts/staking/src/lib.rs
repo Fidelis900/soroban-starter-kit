@@ -783,6 +783,7 @@ mod contract {
                 .ok_or(StakingError::Overflow)?;
             set_stake(&env, &staker, new_stake)?;
             env.storage().persistent().remove(&key);
+            events::unbond_cancelled(&env, &staker, req.amount);
             bump(&env);
             Ok(())
         }
