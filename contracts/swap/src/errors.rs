@@ -30,10 +30,11 @@ pub enum SwapError {
     EmptyBatch = 21,
     SecretNotRevealed = 22,
     InvariantViolated = 23,
-    FeeZeroNotAllowed = 12,
-    ExecutionDelayExceeded = 13,
-    SwapExpired = 15,
-    InsufficientInitialLiquidity = 23,
+    SwapExpired = 24,
+    InsufficientInitialLiquidity = 25,
+    InsufficientLiquidity = 26,
+    FlashRepaymentNotMet = 27,
+    IdenticalTokens = 28,
 }
 
 impl_display_error!(
@@ -63,6 +64,9 @@ impl_display_error!(
     InvariantViolated      => "swap would decrease the pool invariant",
     SwapExpired            => "swap has expired",
     InsufficientInitialLiquidity => "insufficient initial liquidity",
+    InsufficientLiquidity  => "insufficient liquidity",
+    FlashRepaymentNotMet   => "flash swap repayment not met",
+    IdenticalTokens        => "swap tokens must be distinct",
 );
 
 #[cfg(test)]
@@ -85,6 +89,14 @@ SwapError::InvalidAmount = {}\n\
 SwapError::InvalidDeadline = {}\n\
 SwapError::AlreadyCompleted = {}\n\
 SwapError::AlreadyCancelled = {}\n\
+SwapError::AlreadyInitialized = {}\n\
+SwapError::NotInitialized = {}\n\
+SwapError::InvalidFee = {}\n\
+SwapError::BasketSwapNotFound = {}\n\
+SwapError::MathOverflow = {}\n\
+SwapError::StorageError = {}\n\
+SwapError::FeeZeroNotAllowed = {}\n\
+SwapError::ExecutionDelayExceeded = {}\n\
 SwapError::PartialFillsDisabled = {}\n\
 SwapError::InvalidFillAmount = {}\n\
 SwapError::HashLockMismatch = {}\n\
@@ -92,9 +104,12 @@ SwapError::NotCreator = {}\n\
 SwapError::EmptyBatch = {}\n\
 SwapError::SecretNotRevealed = {}\n\
 SwapError::InvariantViolated = {}\n\
-SwapError::SwapExpired = {}\n",
 SwapError::SwapExpired = {}\n\
-SwapError::InsufficientInitialLiquidity = {}\n",
+SwapError::InsufficientInitialLiquidity = {}\n\
+SwapError::InsufficientLiquidity = {}\n\
+SwapError::FlashRepaymentNotMet = {}\n\
+SwapError::IdenticalTokens = {}\n\
+",
             SwapError::NotAuthorized as u32,
             SwapError::SwapNotFound as u32,
             SwapError::InvalidState as u32,
@@ -103,6 +118,14 @@ SwapError::InsufficientInitialLiquidity = {}\n",
             SwapError::InvalidDeadline as u32,
             SwapError::AlreadyCompleted as u32,
             SwapError::AlreadyCancelled as u32,
+            SwapError::AlreadyInitialized as u32,
+            SwapError::NotInitialized as u32,
+            SwapError::InvalidFee as u32,
+            SwapError::BasketSwapNotFound as u32,
+            SwapError::MathOverflow as u32,
+            SwapError::StorageError as u32,
+            SwapError::FeeZeroNotAllowed as u32,
+            SwapError::ExecutionDelayExceeded as u32,
             SwapError::PartialFillsDisabled as u32,
             SwapError::InvalidFillAmount as u32,
             SwapError::HashLockMismatch as u32,
@@ -112,6 +135,9 @@ SwapError::InsufficientInitialLiquidity = {}\n",
             SwapError::InvariantViolated as u32,
             SwapError::SwapExpired as u32,
             SwapError::InsufficientInitialLiquidity as u32,
+            SwapError::InsufficientLiquidity as u32,
+            SwapError::FlashRepaymentNotMet as u32,
+            SwapError::IdenticalTokens as u32,
         )
     }
 

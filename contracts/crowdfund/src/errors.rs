@@ -39,9 +39,10 @@ pub enum CrowdfundError {
     MilestoneNotRequested = 28,
     /// The campaign deadline has passed; pledges are no longer accepted.
     CampaignExpired = 29,
-    MilestoneNotRequested = 25,
     /// The KYC attestation hash supplied on campaign init is empty or invalid.
-    InvalidKycHash = 26,
+    InvalidKycHash = 30,
+    /// Milestone weights do not sum to exactly 10_000 basis points.
+    InvalidMilestoneWeights = 31,
 }
 
 impl_display_error!(
@@ -76,6 +77,7 @@ impl_display_error!(
     MilestoneNotRequested   => "milestone release has not been proposed",
     CampaignExpired         => "campaign has expired",
     InvalidKycHash          => "invalid or empty KYC attestation hash",
+    InvalidMilestoneWeights => "milestone weights must sum to 10000 basis points",
 );
 
 #[cfg(test)]
@@ -118,8 +120,9 @@ CrowdfundError::InvalidTokenPrice = {}\n\
 CrowdfundError::TokenNotWhitelisted = {}\n\
 CrowdfundError::MilestoneApprovalThresholdNotMet = {}\n\
 CrowdfundError::MilestoneNotRequested = {}\n\
-CrowdfundError::CampaignExpired = {}\n",
-CrowdfundError::InvalidKycHash = {}\n",
+CrowdfundError::CampaignExpired = {}\n\
+CrowdfundError::InvalidKycHash = {}\n\
+CrowdfundError::InvalidMilestoneWeights = {}\n",
             CrowdfundError::AlreadyInitialized as u32,
             CrowdfundError::NotInitialized as u32,
             CrowdfundError::DeadlinePassed as u32,
@@ -150,7 +153,8 @@ CrowdfundError::InvalidKycHash = {}\n",
             CrowdfundError::MilestoneNotRequested as u32,
             CrowdfundError::CampaignExpired as u32,
             CrowdfundError::InvalidKycHash as u32,
-        );
+            CrowdfundError::InvalidMilestoneWeights as u32,
+        )
     }
 
     #[test]

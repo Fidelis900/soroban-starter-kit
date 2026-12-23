@@ -76,6 +76,9 @@ pub fn swap_cancelled_batch(env: &Env, creator: &Address, swap_ids: &Vec<u32>) {
     env.events().publish(
         (Symbol::new(env, "cancelled_batch"), creator.clone()),
         swap_ids.clone(),
+    );
+}
+
 pub fn flash_swap(
     env: &Env,
     caller: &Address,
@@ -116,10 +119,15 @@ pub fn cumulative_prices_updated(
     );
 }
 
-pub fn swap_expired(env: &Env, swap_id: u32, creator: &Address) {
+pub fn swap_expired(
+    env: &Env,
+    swap_id: u32,
+    creator: &Address,
+    allowed_counterparty: &Option<Address>,
+) {
     env.events().publish(
         (Symbol::new(env, "swap_expired"), creator.clone()),
-        swap_id,
+        (swap_id, allowed_counterparty.clone()),
     );
 }
 

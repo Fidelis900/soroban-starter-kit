@@ -1,14 +1,11 @@
 #![no_std]
 #![deny(missing_docs)]
 //! Atomic and basket token swaps with optional escrow and partial fills.
+//!
+//! See `docs/swap.md` for the lifecycle of each swap type.
 
 #[cfg(test)]
 extern crate std;
-
-//! Atomic two-party token swap contract template.
-//!
-//! Party A escrows tokens when proposing a swap. Party B supplies the matching
-//! tokens on acceptance; cancellation returns the escrow to Party A.
 
 use soroban_sdk::{Address, BytesN, Env, Vec, contract, contractimpl, token};
 
@@ -17,17 +14,13 @@ mod events;
 mod storage;
 
 pub use errors::SwapError;
-pub use storage::{BasketLeg, BasketSwapInfo, DataKey, SwapInfo, SwapKey, SwapState};
-
-use soroban_common::math::{FixedPoint, FixedPointError, mul_div};
-use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
-use storage::DataKey::{Admin, BasketSwapCount, FeeBps, SwapCount, Treasury};
-pub use storage::{DataKey, SwapInfo, SwapState};
-pub use storage::{DataKey, SwapInfo, SwapKey, SwapPage, SwapState};
-
-use soroban_common::{
-    LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, apply_bps_fee, paginate,
+pub use storage::{
+    BasketLeg, BasketSwapInfo, DataKey, MINIMUM_LIQUIDITY, SwapInfo, SwapKey, SwapPage, SwapState,
 };
+
+use soroban_common::math::mul_div;
+use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, apply_bps_fee, paginate};
+use storage::dead_address;
 
 /// Maximum number of swaps a single [`SwapContract::get_active_swaps`] call
 /// may return, regardless of the requested `limit`.
@@ -98,12 +91,10 @@ fn bump_instance(env: &Env) {
     soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
-fn bump_swap(env: &Env, id: u32) {
-    env.storage().persistent().extend_ttl(
-        &DataKey::Swap(id),
-        LEDGER_LIFETIME_THRESHOLD,
-        LEDGER_BUMP_AMOUNT,
-    );
+fn bump_persistent(env: &Env, key: &SwapKey) {
+    env.storage()
+        .persistent()
+        .extend_ttl(key, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
 }
 
 fn get_instance<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
@@ -150,7 +141,7 @@ fn token_balance(env: &Env, token: &Address) -> i128 {
 /// fee-on-transfer tokens where the contract receives less than `amount`.
 fn transfer_in_measured(env: &Env, token: &Address, from: &Address, amount: i128) -> i128 {
     let before = token_balance(env, token);
-    token::Client::new(env, token).transfer(from, &env.current_contract_address(), amount);
+    token::Client::new(env, token).transfer(from, &env.current_contract_address(), &amount);
     let after = token_balance(env, token);
     after.saturating_sub(before)
 }
@@ -183,7 +174,7 @@ fn require_pending(state: SwapState) -> Result<(), SwapError> {
 fn compute_k(reserve_a: i128, reserve_b: i128) -> Result<i128, SwapError> {
     reserve_a
         .checked_mul(reserve_b)
-        .ok_or(SwapError::InvariantViolation)
+        .ok_or(SwapError::InvariantViolated)
 }
 
 /// Assert that the pool invariant did not decrease across a swap.
@@ -200,32 +191,38 @@ fn assert_invariant_non_decreasing(
     let old_k = compute_k(reserve_a_before, reserve_b_before)?;
     let new_k = compute_k(reserve_a_after, reserve_b_after)?;
     if new_k < old_k {
-        return Err(SwapError::InvariantViolation);
+        return Err(SwapError::InvariantViolated);
     }
     Ok(())
 }
 
-/// Callback interface invoked by [`SwapContract::flash_swap`] on the caller
-/// contract after the requested tokens have been transferred out.
-#[soroban_sdk::contractclient(name = "FlashSwapCallbackClient")]
-pub trait FlashSwapCallback {
-    /// Called by the swap contract after lending `amount_out` of `token_out`.
-    ///
-    /// The callee must ensure that by the time this returns, the swap contract
-    /// holds at least `amount_in` of `token_in` (loan plus fee) so repayment
-    /// can be verified within the same transaction.
-    fn flash_swap_callback(
-        env: Env,
-        token_in: Address,
-        amount_in: i128,
-        token_out: Address,
-        amount_out: i128,
-        callback_data: soroban_sdk::Bytes,
-    );
+pub use flash_callback::{FlashSwapCallback, FlashSwapCallbackClient};
+
+// The generated client carries no doc comments, so the lint is relaxed here only.
+#[allow(missing_docs)]
+mod flash_callback {
+    use soroban_sdk::{Address, Env};
+
+    /// Callback interface invoked by [`SwapContract::flash_swap`] on the caller
+    /// contract after the requested tokens have been transferred out.
+    #[soroban_sdk::contractclient(name = "FlashSwapCallbackClient")]
+    pub trait FlashSwapCallback {
+        /// Called by the swap contract after lending `amount_out` of `token_out`.
+        ///
+        /// The callee must ensure that by the time this returns, the swap contract
+        /// holds at least `amount_in` of `token_in` (loan plus fee) so repayment
+        /// can be verified within the same transaction.
+        fn flash_swap_callback(
+            env: Env,
+            token_in: Address,
+            amount_in: i128,
+            token_out: Address,
+            amount_out: i128,
+            callback_data: soroban_sdk::Bytes,
+        );
+    }
 }
 
-/// Atomic swap contract.
-/// Atomic two-party token swap.
 /// Computes the protocol treasury fee and validates anti-fee-evasion constraints.
 ///
 /// If `fee_bps > 0`, fee is computed via [`apply_bps_fee`]. If integer division truncates
@@ -236,8 +233,7 @@ pub fn calculate_and_validate_fee(amount_b: i128, fee_bps: u32) -> Result<i128, 
     if fee_bps == 0 {
         return Ok(0);
     }
-    let raw_fee = FixedPoint::apply_bps_fee(amount_b, fee_bps)
-        .map_err(|_| SwapError::MathOverflow)?;
+    let raw_fee = apply_bps_fee(amount_b, fee_bps).ok_or(SwapError::MathOverflow)?;
     let fee = if raw_fee == 0 && amount_b > 0 {
         1i128
     } else {
@@ -268,6 +264,7 @@ mod contract {
         /// # Errors
         /// - [`SwapError::AlreadyInitialized`] if the contract is already initialized.
         /// - [`SwapError::InvalidFee`] if `fee_bps` > [`MAX_FEE_BPS`] (100%).
+        /// Initialize the swap contract.
         pub fn initialize(
             env: Env,
             admin: Address,
@@ -275,11 +272,13 @@ mod contract {
             fee_bps: u32,
         ) -> Result<(), SwapError> {
             if env.storage().instance().has(&DataKey::Initialized) {
+            if env.storage().instance().has(&DataKey::Admin) {
                 return Err(SwapError::AlreadyInitialized);
             }
             validate_fee_bps(fee_bps)?;
             admin.require_auth();
 
+            env.storage().instance().set(&DataKey::BasketSwapCount, &0u32);
             env.storage().instance().set(&DataKey::Admin, &admin);
             env.storage().instance().set(&DataKey::Treasury, &treasury);
             env.storage().instance().set(&DataKey::FeeBps, &fee_bps);
@@ -288,11 +287,13 @@ mod contract {
                 .instance()
                 .set(&DataKey::BasketSwapCount, &0u32);
             env.storage().instance().set(&DataKey::Initialized, &true);
+
             bump_instance(&env);
             Ok(())
         }
 
         /// Update the treasury address. Only the admin can call this.
+        /// Update the treasury address. Only admin can call.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
@@ -310,6 +311,7 @@ mod contract {
         ///
         /// The value is validated before storage, so a rejected update leaves the
         /// current fee unchanged.
+        /// Update the fee basis points. Only admin can call this.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
@@ -324,6 +326,7 @@ mod contract {
         }
 
         /// Update the admin address. Only the current admin can call this.
+        /// Update the admin address. Only current admin can call this.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
@@ -344,6 +347,7 @@ mod contract {
         }
 
         /// Return the current treasury address.
+        /// Get the current treasury address.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
@@ -394,18 +398,9 @@ mod contract {
         }
 
         pub fn basket_swap_count(env: Env) -> u32 {
-            env.storage().instance().get(&BasketSwapCount).unwrap_or(0)
+            env.storage().instance().get(&DataKey::BasketSwapCount).unwrap_or(0)
         }
 
-        /// Propose a new swap. Party A proposes a swap of `amount_a` of `token_a`
-        /// for `amount_b` of `token_b`. Returns the swap ID.
-        ///
-        /// The swap is valid until `expires_at` ledger.
-        ///
-        /// # Errors
-        /// - [`SwapError::NotInitialized`]
-        /// - [`SwapError::InvalidAmount`] if amounts <= 0.
-        /// - [`SwapError::InvalidDeadline`] if `expires_at` <= current ledger.
         /// Propose a new swap. Party A proposes a swap of `amount_a` of `token_a`
         /// for `amount_b` of `token_b`. Returns the swap ID.
         ///
@@ -445,6 +440,9 @@ mod contract {
         ///
         /// When `hash_lock` is set the swap can only be executed by revealing a
         /// `secret_preimage` whose SHA-256 digest matches the lock.
+        ///
+        /// # Errors
+        /// - [`SwapError::IdenticalTokens`] if `token_a` and `token_b` are the same.
         #[allow(clippy::too_many_arguments)]
         pub fn propose_swap_with_options(
             env: Env,
@@ -460,24 +458,18 @@ mod contract {
             escrowed: bool,
             hash_lock: Option<BytesN<32>>,
         ) -> Result<u32, SwapError> {
-            get_required::<bool>(&env, &DataKey::Initialized)?;
+            get_instance::<bool>(&env, &DataKey::Initialized)?;
             party_a.require_auth();
             ensure_valid_leg_amount(amount_a)?;
             ensure_valid_leg_amount(amount_b)?;
+            if token_a == token_b {
+                return Err(SwapError::IdenticalTokens);
+            }
 
             let current_ledger = env.ledger().sequence();
             if expires_at <= current_ledger {
                 return Err(SwapError::InvalidDeadline);
             }
-            let id: u32 = get_instance(&env, &DataKey::SwapCount)?;
-            let next_id = id.checked_add(1).ok_or(SwapError::InvalidAmount)?;
-
-            // Escrow token_a from party_a to this contract, measuring the actual
-            // amount received to remain resilient to fee-on-transfer tokens.
-            let received_a = transfer_in_measured(&env, &token_a, &party_a, amount_a);
-            let swap = SwapInfo {
-                id,
-
             let swap_id: u32 = env
                 .storage()
                 .instance()
@@ -511,7 +503,6 @@ mod contract {
                 .persistent()
                 .set(&SwapKey::Swap(swap_id), &swap);
             env.storage().instance().set(&DataKey::SwapCount, &next_id);
-            extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
             bump_persistent(&env, &SwapKey::Swap(swap_id));
             bump_instance(&env);
             events::swap_proposed(
@@ -524,6 +515,8 @@ mod contract {
                 amount_b,
                 expires_at,
                 &allowed_counterparty,
+                allow_partial_fills,
+                &swap.hash_lock,
             );
             Ok(swap_id)
         }
@@ -560,8 +553,8 @@ mod contract {
             taker.require_auth();
             ensure_valid_leg_amount(fill_amount_a)?;
 
-            let fee_bps: u32 = get_required(&env, &FeeBps)?;
-            let treasury: Address = get_required(&env, &Treasury)?;
+            let fee_bps: u32 = get_instance(&env, &DataKey::FeeBps)?;
+            let treasury: Address = get_instance(&env, &DataKey::Treasury)?;
 
             let mut swap: SwapInfo = env
                 .storage()
@@ -607,7 +600,7 @@ mod contract {
             // HTLC: verify the revealed preimage against the stored hash lock.
             if let Some(ref hash_lock) = swap.hash_lock {
                 let preimage = secret_preimage.ok_or(SwapError::HashLockMismatch)?;
-                let digest = env.crypto().sha256(&preimage);
+                let digest = env.crypto().sha256(&preimage.into());
                 if digest.to_bytes() != hash_lock.clone() {
                     return Err(SwapError::HashLockMismatch);
                 }
@@ -629,11 +622,6 @@ mod contract {
             // invariant can be verified once the swap completes.
             let reserve_a_before = token_balance(&env, &swap.token_a);
             let reserve_b_before = token_balance(&env, &swap.token_b);
-
-            let fee = calculate_and_validate_fee(fill_amount_b, fee_bps)?;
-            let party_a_amount = fill_amount_b
-                .checked_sub(fee)
-                .ok_or(SwapError::MathOverflow)?;
 
             // Party B sends token_b to this contract. Measure the actual amount
             // received so fee-on-transfer tokens are handled correctly.
@@ -657,12 +645,12 @@ mod contract {
             }
 
             // Forward fee, splitting a referral share when a referrer is provided.
-            if fee > 0 {
+            if actual_fee > 0 {
                 let token_b = token::Client::new(&env, &swap.token_b);
                 match referrer {
                     Some(ref referrer_addr) => {
-                        let referral_fee = fee / 2;
-                        let treasury_fee = fee
+                        let referral_fee = actual_fee / 2;
+                        let treasury_fee = actual_fee
                             .checked_sub(referral_fee)
                             .ok_or(SwapError::MathOverflow)?;
                         if referral_fee > 0 {
@@ -687,16 +675,9 @@ mod contract {
                         );
                     }
                     None => {
-                        token_b.transfer(&env.current_contract_address(), &treasury, &fee);
+                        token_b.transfer(&env.current_contract_address(), &treasury, &actual_fee);
                     }
                 }
-            // Forward fee to treasury if fee > 0
-            if actual_fee > 0 {
-                token::Client::new(&env, &swap.token_b).transfer(
-                    &env.current_contract_address(),
-                    &treasury,
-                    &actual_fee,
-                );
             }
 
             if swap.escrowed {
@@ -739,7 +720,6 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&SwapKey::Swap(swap_id), &swap);
-            extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
             bump_persistent(&env, &SwapKey::Swap(swap_id));
             bump_instance(&env);
             events::swap_accepted(&env, &taker, swap_id, fill_amount_a);
@@ -772,7 +752,7 @@ mod contract {
             ensure_valid_leg_amount(amount_in)?;
             ensure_valid_leg_amount(amount_out)?;
 
-            let fee_bps: u32 = get_required(&env, &FeeBps)?;
+            let fee_bps: u32 = get_instance(&env, &DataKey::FeeBps)?;
             let fee = calculate_and_validate_fee(amount_in, fee_bps)?;
             let repayment_due = amount_in
                 .checked_add(fee)
@@ -904,14 +884,12 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&SwapKey::Swap(swap_id), &swap);
-            extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
             bump_persistent(&env, &SwapKey::Swap(swap_id));
             bump_instance(&env);
-            events::swap_partially_filled(&env, &taker, swap_id, fill_amount, swap.remaining_amount);
+            events::swap_partially_filled(&env, &taker, swap_id, fill_amount, fill_amount_b, swap.remaining_amount);
             Ok(())
         }
 
-        /// Cancel an open swap and return Party A's escrowed asset.
         /// Cancel a pending swap. Party A can cancel before expiry; anyone can cancel after expiry.
         ///
         /// # Errors
@@ -927,7 +905,7 @@ mod contract {
             let mut swap: SwapInfo = env
                 .storage()
                 .persistent()
-                .get(&DataKey::Swap(swap_id))
+                .get(&SwapKey::Swap(swap_id))
                 .ok_or(SwapError::SwapNotFound)?;
             require_pending(swap.state)?;
 
@@ -952,7 +930,6 @@ mod contract {
 
             swap.state = SwapState::Cancelled;
             env.storage().persistent().set(&SwapKey::Swap(swap_id), &swap);
-            extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
             bump_persistent(&env, &SwapKey::Swap(swap_id));
             bump_instance(&env);
             events::swap_cancelled(&env, &swap.party_a, swap_id);
@@ -967,11 +944,45 @@ mod contract {
         /// - [`SwapError::InvalidState`] if the swap is not hash-locked or not pending
         /// - [`SwapError::DeadlineExpired`] if the deadline has not yet passed
         pub fn refund_hashlocked_swap(env: Env, swap_id: u32) -> Result<(), SwapError> {
+            let mut swap: SwapInfo = env
+                .storage()
+                .persistent()
+                .get(&SwapKey::Swap(swap_id))
+                .ok_or(SwapError::SwapNotFound)?;
+            require_pending(swap.state)?;
+            if swap.hash_lock.is_none() {
+                return Err(SwapError::InvalidState);
+            }
+            if env.ledger().sequence() <= swap.expires_at {
+                return Err(SwapError::DeadlineExpired);
+            }
+            swap.party_a.require_auth();
+
+            if swap.escrowed && swap.remaining_amount > 0 {
+                token::Client::new(&env, &swap.token_a).transfer(
+                    &env.current_contract_address(),
+                    &swap.party_a,
+                    &swap.remaining_amount,
+                );
+            }
+
+            swap.state = SwapState::Cancelled;
+            env.storage()
+                .persistent()
+                .set(&SwapKey::Swap(swap_id), &swap);
+            bump_persistent(&env, &SwapKey::Swap(swap_id));
+            bump_instance(&env);
+            events::swap_cancelled(&env, &swap.party_a, swap_id);
+            Ok(())
+        }
+
         /// Permissionlessly expire a swap whose deadline has passed.
         ///
         /// Anyone (e.g. an automated keeper) may call this once
         /// `env.ledger().sequence() > swap.expires_at`. Any escrowed tokens are
         /// returned to the original creator and the swap is marked `Expired`.
+        ///
+        /// Emits `swap_expired`.
         ///
         /// # Errors
         /// - [`SwapError::SwapNotFound`]
@@ -984,41 +995,25 @@ mod contract {
                 .get(&SwapKey::Swap(swap_id))
                 .ok_or(SwapError::SwapNotFound)?;
             require_pending(swap.state)?;
-            if swap.hash_lock.is_none() {
-                return Err(SwapError::InvalidState);
-            }
-
             if env.ledger().sequence() <= swap.expires_at {
                 return Err(SwapError::DeadlineExpired);
             }
 
-            swap.party_a.require_auth();
-
-            if swap.escrowed {
-                let remaining_a = swap.remaining_amount;
-            if swap.escrowed {
-                let remaining_a = swap
-                    .amount_a
-                    .checked_sub(swap.filled_amount)
-                    .ok_or(SwapError::MathOverflow)?;
-                if remaining_a > 0 {
-                    token::Client::new(&env, &swap.token_a).transfer(
-                        &env.current_contract_address(),
-                        &swap.party_a,
-                        &remaining_a,
-                    );
-                }
+            if swap.escrowed && swap.remaining_amount > 0 {
+                token::Client::new(&env, &swap.token_a).transfer(
+                    &env.current_contract_address(),
+                    &swap.party_a,
+                    &swap.remaining_amount,
+                );
             }
 
-            swap.state = SwapState::Cancelled;
             swap.state = SwapState::Expired;
             env.storage()
                 .persistent()
                 .set(&SwapKey::Swap(swap_id), &swap);
-            extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
             bump_persistent(&env, &SwapKey::Swap(swap_id));
             bump_instance(&env);
-            events::swap_cancelled(&env, &swap.party_a, swap_id);
+            events::swap_expired(&env, swap_id, &swap.party_a, &swap.allowed_counterparty);
             Ok(())
         }
 
@@ -1066,68 +1061,14 @@ mod contract {
                 env.storage()
                     .persistent()
                     .set(&SwapKey::Swap(swap_id), &swap);
-                extend_ttl_persistent(&env, &SwapKey::Swap(swap_id));
                 bump_persistent(&env, &SwapKey::Swap(swap_id));
                 events::swap_cancelled(&env, &swap.party_a, swap_id);
             }
 
             bump_instance(&env);
-            events::swap_expired(&env, swap_id, &swap.party_a);
             Ok(())
         }
 
-            match swap.state {
-                SwapState::Completed => return Err(SwapError::AlreadyCompleted),
-                SwapState::Cancelled => return Err(SwapError::AlreadyCancelled),
-                SwapState::Expired => return Err(SwapError::AlreadyCancelled),
-                SwapState::Open => {}
-            }
-            swap.party_a.require_auth();
-
-            if swap.state == SwapState::Accepted {
-                return Err(SwapError::AlreadyCompleted);
-            }
-            if swap.state == SwapState::Cancelled {
-                return Err(SwapError::AlreadyCancelled);
-            }
-            if swap.state == SwapState::Expired {
-                return Err(SwapError::AlreadyCancelled);
-            }
-            if swap.state != SwapState::Pending {
-                return Err(SwapError::InvalidState);
-            }
-
-            let current_ledger = env.ledger().sequence();
-            let is_expired = current_ledger > swap.expires_at;
-
-            if !is_expired {
-                swap.party_a.require_auth();
-            }
-
-            swap.state = SwapState::Cancelled;
-            env.storage()
-                .persistent()
-                .set(&DataKey::Swap(swap_id), &swap);
-            bump_swap(&env, swap_id);
-            token::Client::new(&env, &swap.token_a).transfer(
-                &env.current_contract_address(),
-                &swap.party_a,
-                &swap.amount_a,
-            );
-            bump_instance(&env);
-
-            // Refund escrowed token_a back to party A
-            token::Client::new(&env, &swap.token_a).transfer(
-                &env.current_contract_address(),
-                &swap.party_a,
-                &swap.amount_a,
-            );
-
-            events::swap_cancelled(&env, swap_id);
-            Ok(())
-        }
-
-        /// Return a swap from persistent storage.
         /// Get swap details.
         ///
         /// # Errors
@@ -1146,7 +1087,7 @@ mod contract {
             demands: Vec<BasketLeg>,
             expires_at: u32,
         ) -> Result<u32, SwapError> {
-            get_required::<bool>(&env, &DataKey::Initialized)?;
+            get_instance::<bool>(&env, &DataKey::Initialized)?;
             party_a.require_auth();
             if expires_at <= env.ledger().sequence() {
                 return Err(SwapError::InvalidDeadline);
@@ -1161,7 +1102,7 @@ mod contract {
                 ensure_valid_leg_amount(leg.amount)?;
             }
 
-            let swap_id: u32 = env.storage().instance().get(&BasketSwapCount).unwrap_or(0);
+            let swap_id: u32 = env.storage().instance().get(&DataKey::BasketSwapCount).unwrap_or(0);
             let next_id = swap_id.checked_add(1).ok_or(SwapError::StorageError)?;
             let swap = BasketSwapInfo {
                 id: swap_id,
@@ -1170,12 +1111,14 @@ mod contract {
                 demands,
                 expires_at,
                 state: SwapState::Pending,
+                allowed_counterparty: None,
+                max_execution_delay: None,
+                created_at: env.ledger().sequence(),
             };
             env.storage()
                 .persistent()
                 .set(&SwapKey::BasketSwap(swap_id), &swap);
-            env.storage().instance().set(&BasketSwapCount, &next_id);
-            extend_ttl_persistent(&env, &SwapKey::BasketSwap(swap_id));
+            env.storage().instance().set(&DataKey::BasketSwapCount, &next_id);
             bump_persistent(&env, &SwapKey::BasketSwap(swap_id));
             bump_instance(&env);
             events::basket_swap_proposed(&env, &party_a, swap_id, expires_at);
@@ -1211,7 +1154,6 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&SwapKey::BasketSwap(swap_id), &swap);
-            extend_ttl_persistent(&env, &SwapKey::BasketSwap(swap_id));
             bump_persistent(&env, &SwapKey::BasketSwap(swap_id));
             bump_instance(&env);
             events::basket_swap_accepted(&env, &party_b, swap_id);
@@ -1377,6 +1319,7 @@ mod contract {
 
 #[cfg(test)]
 mod prop_test;
+#[cfg(test)]
 mod test;
 
 #[cfg(test)]
