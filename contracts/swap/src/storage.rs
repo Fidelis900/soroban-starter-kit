@@ -32,8 +32,6 @@ pub enum DataKey {
     Admin,
     Treasury,
     FeeBps,
-    Swap(u32),
-    BasketSwap(u32),
     /// Cumulative price of token0 weighted by elapsed ledgers.
     Price0Cumulative,
     /// Cumulative price of token1 weighted by elapsed ledgers.
@@ -44,6 +42,16 @@ pub enum DataKey {
     Reserve0,
     /// Reserve of token1 in the pool.
     Reserve1,
+    /// Total LP shares minted, including the locked minimum.
+    TotalShares,
+}
+
+/// Persistent keys for individual swaps.
+#[contracttype]
+#[derive(Clone)]
+pub enum SwapKey {
+    Swap(u32),
+    BasketSwap(u32),
 }
 
 #[contracttype]
@@ -51,7 +59,6 @@ pub enum DataKey {
 pub enum SwapState {
     Pending = 0,
     Executed = 1,
-    Accepted = 1,
     Cancelled = 2,
     Expired = 3,
 }
@@ -61,7 +68,6 @@ impl core::fmt::Display for SwapState {
         f.write_str(match self {
             SwapState::Pending => "pending",
             SwapState::Executed => "executed",
-            SwapState::Accepted => "accepted",
             SwapState::Cancelled => "cancelled",
             SwapState::Expired => "expired",
         })
@@ -87,7 +93,6 @@ pub struct SwapInfo {
     pub expires_at: u32,
     pub state: SwapState,
     pub filled_amount: i128,
-    pub allow_partial: bool,
     pub escrowed: bool,
     /// Whether takers may fill less than the full offered amount.
     pub allow_partial_fills: bool,
@@ -95,6 +100,12 @@ pub struct SwapInfo {
     pub hash_lock: Option<BytesN<32>>,
     /// Remaining amount of `token_a` still available to be filled.
     pub remaining_amount: i128,
+    /// When set, the only address allowed to take the swap.
+    pub allowed_counterparty: Option<Address>,
+    /// Maximum ledgers after creation during which the swap may execute.
+    pub max_execution_delay: Option<u32>,
+    /// Ledger at which the swap was proposed.
+    pub created_at: u32,
 }
 
 #[contracttype]

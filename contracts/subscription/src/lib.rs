@@ -89,18 +89,59 @@ fn grace_period_end(info: &SubscriptionInfo, grace_period_ledgers: u32) -> Optio
         .map(|since| since.saturating_add(grace_period_ledgers))
 }
 
-/// Whether the subscriber may still use the service.
-///
-/// A failed charge does not revoke access: while the subscription is within
-/// its grace period it stays usable and the charge can be retried. Access ends
-/// only on cancellation, expiry, suspension, or once the grace period lapses.
-fn access_active(info: &SubscriptionInfo, grace_period_ledgers: u32, current_ledger: u32) -> bool {
-    if !info.active || info.suspended || info.paused || info.status == SubscriptionStatus::Expired {
-        return false;
+/// Effective state of a subscription, as seen by every access and charge path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EffectiveStatus {
+    /// Usable and billable, including while a failed charge is within its grace period.
+    Active,
+    /// The grace period lapsed without a successful charge: access is withdrawn,
+    /// but one more charge attempt may still recover (or suspend) the subscription.
+    GraceLapsed,
+    /// Billing and access are halted by the subscriber.
+    Paused,
+    /// Suspended for non-payment.
+    Suspended,
+    /// Cancelled, migrated to another plan, or expired.
+    Inactive,
+}
+
+impl EffectiveStatus {
+    /// Whether the subscriber may use the service.
+    fn has_access(self) -> bool {
+        self == Self::Active
+    }
+
+    /// `Ok` if a charge may be attempted, otherwise the error `charge` reports.
+    fn ensure_chargeable(self) -> Result<(), SubscriptionError> {
+        match self {
+            Self::Active | Self::GraceLapsed => Ok(()),
+            Self::Paused => Err(SubscriptionError::SubscriptionPaused),
+            Self::Suspended => Err(SubscriptionError::SubscriptionSuspended),
+            Self::Inactive => Err(SubscriptionError::SubscriptionInactive),
+        }
+    }
+}
+
+/// Single source of truth for interpreting a subscription's status fields, used
+/// by `charge`, `can_charge`, and `has_access`. Whether a charge is *due* is a
+/// separate question that callers check afterwards.
+fn evaluate_status(
+    info: &SubscriptionInfo,
+    grace_period_ledgers: u32,
+    current_ledger: u32,
+) -> EffectiveStatus {
+    if info.suspended {
+        return EffectiveStatus::Suspended;
+    }
+    if !info.active || info.status == SubscriptionStatus::Expired {
+        return EffectiveStatus::Inactive;
+    }
+    if info.paused {
+        return EffectiveStatus::Paused;
     }
     match grace_period_end(info, grace_period_ledgers) {
-        Some(end) => current_ledger < end,
-        None => true,
+        Some(end) if current_ledger >= end => EffectiveStatus::GraceLapsed,
+        _ => EffectiveStatus::Active,
     }
 }
 
@@ -145,17 +186,9 @@ fn charge_one(
         .get(&DataKey::Subscription(subscriber.clone(), plan_id.clone()))
         .ok_or(SubscriptionError::NotSubscribed)?;
 
-    if info.suspended {
-        return Err(SubscriptionError::SubscriptionSuspended);
-    }
-    if !info.active || info.status == SubscriptionStatus::Expired {
-        return Err(SubscriptionError::SubscriptionInactive);
-    }
-    // A paused subscription is not billed: the caller is told so and no
-    // deduction is made. The billing interval is frozen by `resume_subscription`.
-    if info.paused {
-        return Err(SubscriptionError::SubscriptionPaused);
-    }
+    let current_ledger = env.ledger().sequence();
+    // Paused, suspended and inactive subscriptions are never billed.
+    evaluate_status(&info, grace_period_ledgers, current_ledger).ensure_chargeable()?;
 
     // Fixed-term subscriptions stop billing once their cycle limit is reached.
     if let Some(limit) = info.max_billing_cycles {
@@ -167,8 +200,6 @@ fn charge_one(
             return Ok((ChargeOutcome::Skipped, 0));
         }
     }
-
-    let current_ledger = env.ledger().sequence();
 
     // Apply a scheduled price increase whose notice window has elapsed. The
     // increase takes effect for this subscriber at their first charge on or
@@ -1366,11 +1397,14 @@ mod contract {
                 None => return false,
             };
 
-            if !info.active || info.suspended || info.paused {
+            let current = env.ledger().sequence();
+            if evaluate_status(&info, grace_period(&env), current)
+                .ensure_chargeable()
+                .is_err()
+            {
                 return false;
             }
 
-            let current = env.ledger().sequence();
             if !info.trial_completed {
                 if current < info.last_charged_ledger.saturating_add(info.trial_ledgers) {
                     return false;
@@ -1548,7 +1582,7 @@ mod contract {
                 .persistent()
                 .get::<_, SubscriptionInfo>(&DataKey::Subscription(subscriber, plan_id))
                 .is_some_and(|info| {
-                    access_active(&info, grace_period(&env), env.ledger().sequence())
+                    evaluate_status(&info, grace_period(&env), env.ledger().sequence()).has_access()
                 })
         }
 
@@ -1747,3 +1781,6 @@ mod issue_tests;
 
 #[cfg(test)]
 mod grace_keeper_tests;
+
+#[cfg(test)]
+mod status_tests;

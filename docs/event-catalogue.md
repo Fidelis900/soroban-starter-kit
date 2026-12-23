@@ -195,6 +195,7 @@ env.events().publish((topic_1, topic_2, ...), data);
 | Claimed | `claimed` | `(Symbol, Address)` → event name, creator | `i128` → total amount claimed | `claim()` called after goal met |
 | Refunded | `refunded` | `(Symbol, Address)` → event name, pledger | `i128` → amount refunded | `refund()` called after deadline, goal not met |
 | Deadline Extended | `deadline_extended` | `(Symbol, Address)` → event name, creator | `u32` → new deadline ledger | `extend_deadline()` called by creator |
+| Campaign Cancelled | `campaign_cancelled` | `(Symbol, Address)` → event name, creator | `i128` → final pledged total | `cancel_campaign()` called by creator |
 
 ---
 

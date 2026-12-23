@@ -49,10 +49,11 @@ pub fn deadline_extended(env: &Env, creator: &Address, new_deadline: u32) {
     );
 }
 
-pub fn campaign_cancelled(env: &Env, creator: &Address) {
+/// Emitted when the creator cancels; `total_pledged` is the final pledged total.
+pub fn campaign_cancelled(env: &Env, creator: &Address, total_pledged: i128) {
     env.events().publish(
         (Symbol::new(env, "campaign_cancelled"), creator.clone()),
-        (),
+        total_pledged,
     );
 }
 

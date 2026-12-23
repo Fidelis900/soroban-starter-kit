@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Crowdfund: `campaign_cancelled` event now carries the final pledged total (#1603)
+- Crowdfund: `set_milestones` rejects weights that do not sum to 10 000 basis points with `CrowdfundError::InvalidMilestoneWeights` (#1604)
+- `docs/crowdfund.md` covering pledges, refunds, milestones, and the release quorum (#1605)
 - Escrow: admin-configurable basis-point protocol fee (`set_fee_config` / `get_fee_config`), deducted from `release_to_seller` and `release_partial` and routed to a treasury address. Only the escrow's platform admin (set at `initialize*` time, not the buyer or seller) may change it. `fee_bps` is capped at 10 000 (100%); exceeding it returns `EscrowError::FeeTooHigh`.
 - Escrow: multi-milestone escrows (`initialize_with_milestones` / `release_milestone` / `get_milestones`), each milestone releasable independently and fee-deducted the same way as a full release.
 - `cargo audit` security scanning job in CI workflow (#238)
@@ -22,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cargo-nextest` documented as a faster local test runner, with install/usage instructions in `docs/dev-environment.md` and `test-nextest` Makefile/justfile targets (#847)
 
 ### Changed
+- **Breaking:** Crowdfund `Milestone.amount` replaced by `weight_bps`; releases pay that share of the pledged total (#1604)
+- Crowdfund: `refund` and `refund_batch` share a single eligibility check (#1606)
 - Migrated all workspace crates to the Rust 2024 edition and bumped the pinned toolchain to 1.85.0 (#703)
 - Pinned the nightly toolchain used by the `cargo-udeps` CI job for reproducible unused-dependency checks (#699)
 - **Breaking:** `EscrowContract::initialize` / `initialize_with_arbiters` / `initialize_with_milestones` now take a leading `admin: Address` parameter, stored as the escrow's platform admin. Bumped the on-chain escrow schema `Version` to 2.

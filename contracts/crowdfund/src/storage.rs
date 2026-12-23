@@ -1,7 +1,7 @@
 // `#[contracttype]` generates undocumented public associated items.
 #![allow(missing_docs)]
 
-use soroban_sdk::{Address, String, Vec, contracttype};
+use soroban_sdk::{Address, BytesN, String, Vec, contracttype};
 
 #[contracttype]
 #[derive(Clone)]
@@ -56,7 +56,7 @@ pub struct CrowdfundInfo {
     pub stretch_goals: Vec<StretchGoalStatus>,
     pub max_pledge_per_address: Option<i128>,
     /// Creator's KYC attestation hash, readable on-chain by contributors.
-    pub kyc_hash: String,
+    pub kyc_hash: BytesN<32>,
 }
 
 /// A funding tier (stretch goal) settable at initialize: crossing `threshold`
@@ -106,7 +106,8 @@ pub struct StretchGoalStatus {
 #[derive(Clone, Debug)]
 pub struct Milestone {
     pub milestone_id: u32,
-    pub amount: i128,
+    /// Share of the pledged total, in basis points. All weights must sum to 10_000.
+    pub weight_bps: u32,
     pub description: String,
     /// Minimum number of distinct backer approvals required for release.
     pub votes_required: u32,

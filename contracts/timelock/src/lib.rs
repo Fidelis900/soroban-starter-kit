@@ -18,6 +18,11 @@ const TRANCHE_COUNT: u32 = 0;
 /// be executed and must be re-queued.
 pub const DEFAULT_GRACE_PERIOD: u32 = 14 * 17_280;
 
+/// Maximum grace period accepted by `set_grace_period`: ~30 days of 5-second
+/// ledgers. Longer windows would let a stale or cancelled queued transaction
+/// stay executable long after its ETA.
+pub const MAX_GRACE_PERIOD: u32 = 30 * 17_280;
+
 mod errors;
 mod events;
 mod storage;
@@ -56,6 +61,14 @@ use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
 
 fn bump_instance(env: &Env) {
     soroban_common::extend_instance_ttl(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
+}
+
+/// Returns `true` while the configured cliff ledger (if any) has not been reached.
+fn before_cliff(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get::<_, u32>(&DataKey::Cliff)
+        .is_some_and(|cliff| env.ledger().sequence() < cliff)
 }
 
 fn get_required<T: soroban_sdk::TryFromVal<soroban_sdk::Env, soroban_sdk::Val>>(
@@ -531,6 +544,11 @@ mod contract {
                 TimelockState::Active => {}
             }
 
+            // Nothing vests before the cliff, regardless of tranche schedule.
+            if before_cliff(&env) {
+                return Err(TimelockError::NotYetReleasable);
+            }
+
             let beneficiary: Address = get_required(&env, &Beneficiary)?;
 
             // If tokens were deposited into staking, withdraw them first so the
@@ -708,6 +726,10 @@ mod contract {
                 return Err(TimelockError::InvalidAmount);
             }
 
+            if before_cliff(&env) {
+                return Err(TimelockError::NotYetReleasable);
+            }
+
             let beneficiary: Address = get_required(&env, &Beneficiary)?;
 
             // Compute the currently matured claimable balance for this token.
@@ -755,6 +777,10 @@ mod contract {
             token: &Address,
         ) -> Result<i128, TimelockError> {
             let current_ledger = env.ledger().sequence();
+
+            if before_cliff(env) {
+                return Ok(0);
+            }
 
             // Multi-tranche timelocks track per-tranche maturity.
             if let Some(count) = env.storage().instance().get::<_, u32>(&TRANCHE_COUNT) {
@@ -907,29 +933,51 @@ mod contract {
             admin.require_auth();
             beneficiary.require_auth();
 
-            let mut tranches: Vec<ReleaseTranche> = get_required(&env, &Tranches)?;
-            let mut released: Vec<bool> = get_required(&env, &ReleasedTranches)?;
+            let state: TimelockState = get_required(&env, &State)?;
+            match state {
+                TimelockState::Released => return Err(TimelockError::AlreadyReleased),
+                TimelockState::Cancelled => return Err(TimelockError::AlreadyCancelled),
+                TimelockState::Active => {}
+            }
 
-            if tranche_id >= tranches.len() {
+            let count: u32 = env
+                .storage()
+                .instance()
+                .get(&TRANCHE_COUNT)
+                .ok_or(TimelockError::NotInitialized)?;
+            if tranche_id >= count {
                 return Err(TimelockError::InvalidAmount);
             }
 
-            if released.get(tranche_id).unwrap() {
+            let released: bool = env
+                .storage()
+                .persistent()
+                .get(&DataKey::TrancheReleased(tranche_id))
+                .unwrap_or(false);
+            if released {
                 return Err(TimelockError::TrancheAlreadyReleased);
             }
 
             soroban_common::validate_deadline::<()>(&env, new_release_ledger)
                 .map_err(|_| TimelockError::InvalidReleaseLedger)?;
 
-            let old_ledger = tranches.get(tranche_id).unwrap().release_ledger;
-            let mut tranche = tranches.get(tranche_id).unwrap();
+            let tranche_key = DataKey::Tranche(tranche_id);
+            let mut tranche: ReleaseTranche = env
+                .storage()
+                .persistent()
+                .get(&tranche_key)
+                .ok_or(TimelockError::NotInitialized)?;
+            let old_ledger = tranche.release_ledger;
             tranche.release_ledger = new_release_ledger;
-            tranches.set(tranche_id, tranche);
-
-            env.storage().instance().set(&Tranches, &tranches);
-            env.storage().instance().set(&ReleasedTranches, &released);
+            env.storage().persistent().set(&tranche_key, &tranche);
+            env.storage().persistent().extend_ttl(
+                &tranche_key,
+                LEDGER_LIFETIME_THRESHOLD,
+                LEDGER_BUMP_AMOUNT,
+            );
             bump_instance(&env);
 
+            // Emitted only after both authorizations and all validation pass.
             events::tranche_rescheduled(&env, tranche_id, old_ledger, new_release_ledger);
 
             Ok(())
@@ -973,12 +1021,13 @@ mod contract {
         /// # Errors
         ///
         /// Returns [`TimelockError::NotInitialized`] if not yet set up.
-        /// Returns [`TimelockError::InvalidGracePeriod`] if `grace_period` is zero.
+        /// Returns [`TimelockError::InvalidGracePeriod`] if `grace_period` is zero
+        /// or exceeds [`MAX_GRACE_PERIOD`].
         pub fn set_grace_period(env: Env, grace_period: u32) -> Result<(), TimelockError> {
             let admin: Address = get_required(&env, &Admin)?;
             admin.require_auth();
 
-            if grace_period == 0 {
+            if grace_period == 0 || grace_period > MAX_GRACE_PERIOD {
                 return Err(TimelockError::InvalidGracePeriod);
             }
 
@@ -1152,6 +1201,61 @@ mod contract {
             env.storage().persistent().get(&QueuedTx(tx_hash))
         }
 
+        /// Set a vesting cliff: no balance can be released before `cliff_ledger`,
+        /// even if individual tranches have matured. Admin only; active timelocks only.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`TimelockError::NotInitialized`] if not yet set up.
+        /// Returns [`TimelockError::AlreadyReleased`] / [`TimelockError::AlreadyCancelled`]
+        /// if the timelock is no longer active.
+        pub fn set_cliff(env: Env, cliff_ledger: u32) -> Result<(), TimelockError> {
+            let admin: Address = get_required(&env, &Admin)?;
+            admin.require_auth();
+
+            let state: TimelockState = get_required(&env, &State)?;
+            match state {
+                TimelockState::Released => return Err(TimelockError::AlreadyReleased),
+                TimelockState::Cancelled => return Err(TimelockError::AlreadyCancelled),
+                TimelockState::Active => {}
+            }
+
+            env.storage().instance().set(&Cliff, &cliff_ledger);
+            bump_instance(&env);
+
+            Ok(())
+        }
+
+        /// Return the configured cliff ledger, if any.
+        #[must_use]
+        pub fn cliff_ledger(env: Env) -> Option<u32> {
+            env.storage().instance().get(&Cliff)
+        }
+
+        /// Return every tranche (amount and release ledger) in schedule order.
+        ///
+        /// Reads the live per-tranche entries, so it reflects any
+        /// [`Self::reschedule_tranche`] calls. Returns an empty vector for
+        /// legacy single-tranche timelocks.
+        #[must_use]
+        pub fn get_tranches(env: Env) -> Vec<ReleaseTranche> {
+            let mut tranches: Vec<ReleaseTranche> = Vec::new(&env);
+            if let Some(count) = env.storage().instance().get::<_, u32>(&TRANCHE_COUNT) {
+                for i in 0..count {
+                    let tranche_key = DataKey::Tranche(i);
+                    if let Some(tranche) = env.storage().persistent().get(&tranche_key) {
+                        env.storage().persistent().extend_ttl(
+                            &tranche_key,
+                            LEDGER_LIFETIME_THRESHOLD,
+                            LEDGER_BUMP_AMOUNT,
+                        );
+                        tranches.push_back(tranche);
+                    }
+                }
+            }
+            tranches
+        }
+
         /// Return full timelock details.
         #[must_use]
         pub fn get_info(env: Env) -> Result<TimelockInfo, TimelockError> {
@@ -1201,6 +1305,10 @@ mod contract {
                 return false;
             }
 
+            if before_cliff(&env) {
+                return false;
+            }
+
             let current_ledger = env.ledger().sequence();
 
             // Check for multi-tranche timelock
@@ -1217,7 +1325,12 @@ mod contract {
                             LEDGER_LIFETIME_THRESHOLD,
                             LEDGER_BUMP_AMOUNT,
                         );
-                        if current_ledger >= tranche.release_ledger {
+                        let released: bool = env
+                            .storage()
+                            .persistent()
+                            .get(&DataKey::TrancheReleased(i))
+                            .unwrap_or(false);
+                        if !released && current_ledger >= tranche.release_ledger {
                             return true;
                         }
                     }
