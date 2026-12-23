@@ -186,6 +186,10 @@ fn charge_one(
         .get(&DataKey::Subscription(subscriber.clone(), plan_id.clone()))
         .ok_or(SubscriptionError::NotSubscribed)?;
 
+    if !info.active && !info.suspended {
+        return Err(SubscriptionError::SubscriptionInactive);
+    }
+
     let current_ledger = env.ledger().sequence();
     // Paused, suspended and inactive subscriptions are never billed.
     evaluate_status(&info, grace_period_ledgers, current_ledger).ensure_chargeable()?;
