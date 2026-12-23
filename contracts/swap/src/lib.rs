@@ -26,6 +26,19 @@ use storage::dead_address;
 /// may return, regardless of the requested `limit`.
 pub const MAX_SWAPS_PAGE_SIZE: u32 = 50;
 
+/// Maximum swap fee in basis points (100% of the traded amount).
+pub const MAX_FEE_BPS: u32 = 10_000;
+
+/// Minimum number of initial LP shares permanently locked to the dead address
+/// on first liquidity provision, preventing share-price inflation attacks.
+pub const MINIMUM_LIQUIDITY: i128 = 1_000;
+
+/// Fixed dead address (all-zero ed25519 public key) that receives the locked
+/// minimum liquidity shares. No private key exists for this address.
+fn dead_address(env: &Env) -> Address {
+    Address::from_string_bytes(&soroban_sdk::Bytes::from_array(env, &[0u8; 32]))
+}
+
 /// Accrue cumulative prices (`price_0_cumulative`, `price_1_cumulative`) using
 /// the pre-update reserves and the number of ledgers elapsed since the last
 /// update, then record the current ledger as the new update point.
@@ -92,6 +105,14 @@ fn get_instance<V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
         .instance()
         .get(key)
         .ok_or(SwapError::NotInitialized)
+}
+
+/// Reject fees above [`MAX_FEE_BPS`], which would exceed the traded amount.
+fn validate_fee_bps(fee_bps: u32) -> Result<(), SwapError> {
+    if fee_bps > MAX_FEE_BPS {
+        return Err(SwapError::InvalidFee);
+    }
+    Ok(())
 }
 
 fn ensure_valid_leg_amount(amount: i128) -> Result<(), SwapError> {
@@ -238,6 +259,11 @@ mod contract {
 
     #[contractimpl]
     impl SwapContract {
+        /// Initialize the swap contract with its admin, treasury, and fee.
+        ///
+        /// # Errors
+        /// - [`SwapError::AlreadyInitialized`] if the contract is already initialized.
+        /// - [`SwapError::InvalidFee`] if `fee_bps` > [`MAX_FEE_BPS`] (100%).
         /// Initialize the swap contract.
         pub fn initialize(
             env: Env,
@@ -245,12 +271,11 @@ mod contract {
             treasury: Address,
             fee_bps: u32,
         ) -> Result<(), SwapError> {
+            if env.storage().instance().has(&DataKey::Initialized) {
             if env.storage().instance().has(&DataKey::Admin) {
                 return Err(SwapError::AlreadyInitialized);
             }
-            if fee_bps > 10_000 {
-                return Err(SwapError::InvalidFee);
-            }
+            validate_fee_bps(fee_bps)?;
             admin.require_auth();
 
             env.storage().instance().set(&DataKey::BasketSwapCount, &0u32);
@@ -258,17 +283,20 @@ mod contract {
             env.storage().instance().set(&DataKey::Treasury, &treasury);
             env.storage().instance().set(&DataKey::FeeBps, &fee_bps);
             env.storage().instance().set(&DataKey::SwapCount, &0u32);
+            env.storage()
+                .instance()
+                .set(&DataKey::BasketSwapCount, &0u32);
             env.storage().instance().set(&DataKey::Initialized, &true);
 
             bump_instance(&env);
             Ok(())
         }
 
+        /// Update the treasury address. Only the admin can call this.
         /// Update the treasury address. Only admin can call.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
-        /// - [`SwapError::NotAuthorized`] if caller is not the admin.
         pub fn set_treasury(env: Env, new_treasury: Address) -> Result<(), SwapError> {
             let admin: Address = get_instance(&env, &DataKey::Admin)?;
             admin.require_auth();
@@ -279,28 +307,29 @@ mod contract {
             Ok(())
         }
 
+        /// Update the fee in basis points. Only the admin can call this.
+        ///
+        /// The value is validated before storage, so a rejected update leaves the
+        /// current fee unchanged.
         /// Update the fee basis points. Only admin can call this.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
-        /// - [`SwapError::NotAuthorized`] if caller is not the admin.
-        /// - [`SwapError::InvalidFee`] if `new_fee_bps` > 10000 (100%).
+        /// - [`SwapError::InvalidFee`] if `new_fee_bps` > [`MAX_FEE_BPS`] (100%).
         pub fn set_fee_bps(env: Env, new_fee_bps: u32) -> Result<(), SwapError> {
             let admin: Address = get_instance(&env, &DataKey::Admin)?;
             admin.require_auth();
-            if new_fee_bps > 10_000 {
-                return Err(SwapError::InvalidFee);
-            }
+            validate_fee_bps(new_fee_bps)?;
             env.storage().instance().set(&DataKey::FeeBps, &new_fee_bps);
             bump_instance(&env);
             Ok(())
         }
 
+        /// Update the admin address. Only the current admin can call this.
         /// Update the admin address. Only current admin can call this.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
-        /// - [`SwapError::NotAuthorized`] if caller is not the current admin.
         pub fn set_admin(env: Env, new_admin: Address) -> Result<(), SwapError> {
             let admin: Address = get_instance(&env, &DataKey::Admin)?;
             admin.require_auth();
@@ -309,7 +338,7 @@ mod contract {
             Ok(())
         }
 
-        /// Get the current admin address.
+        /// Return the current admin address.
         ///
         /// # Errors
         /// - [`SwapError::NotInitialized`] if the contract is not initialized.
@@ -317,6 +346,7 @@ mod contract {
             get_instance(&env, &DataKey::Admin)
         }
 
+        /// Return the current treasury address.
         /// Get the current treasury address.
         ///
         /// # Errors
@@ -326,13 +356,45 @@ mod contract {
         }
 
         /// Return the configured fee in basis points.
+        ///
+        /// # Errors
+        /// - [`SwapError::NotInitialized`] if the contract is not initialized.
         pub fn get_fee_bps(env: Env) -> Result<u32, SwapError> {
             get_instance(&env, &DataKey::FeeBps)
+        }
+
+        /// Return the contract configuration as `(admin, treasury, fee_bps)`.
+        ///
+        /// Lets integrators render swap details with a single call. Values are read
+        /// from storage on every call, so they reflect the latest `set_admin`,
+        /// `set_treasury`, and `set_fee_bps` updates.
+        ///
+        /// # Errors
+        /// - [`SwapError::NotInitialized`] if the contract is not initialized.
+        pub fn get_contract_info(env: Env) -> Result<(Address, Address, u32), SwapError> {
+            Ok((
+                get_instance(&env, &DataKey::Admin)?,
+                get_instance(&env, &DataKey::Treasury)?,
+                get_instance(&env, &DataKey::FeeBps)?,
+            ))
         }
 
         /// Return the number of swaps created so far.
         pub fn swap_count(env: Env) -> Result<u32, SwapError> {
             get_instance(&env, &DataKey::SwapCount)
+        }
+
+        /// Propose a swap and escrow Party A's asset in persistent storage.
+        /// Return the total number of swaps created.
+        ///
+        /// # Errors
+        /// - [`SwapError::NotInitialized`]
+        pub fn swap_count(env: Env) -> Result<u32, SwapError> {
+            get_required(&env, &DataKey::SwapCount)
+        }
+
+        pub fn swap_count(env: Env) -> u32 {
+            env.storage().instance().get(&SwapCount).unwrap_or(0)
         }
 
         pub fn basket_swap_count(env: Env) -> u32 {
@@ -1259,3 +1321,6 @@ mod contract {
 mod prop_test;
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod config_test;
