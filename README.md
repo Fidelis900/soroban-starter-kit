@@ -56,6 +56,8 @@ just --list
 | **NFT** ([docs](docs/nft.md)) | Non-fungible token with admin minting, optional supply cap, soulbound mode, and royalty reporting | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
 | **Crowdfund** ([docs](docs/crowdfund.md)) | Goal-based crowdfunding with refunds and contributor-approved milestone releases | Project funding, grants, community campaigns | ✅ Complete |
 | **DAO** ([docs](docs/dao.md)) | On-chain governance with token-weighted voting | Protocol upgrades, treasury management, community decisions | ✅ Complete |
+| **Swap** | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
+| **Oracle** ([docs](docs/oracle.md)) | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
 | **Swap** ([docs](docs/swap.md)) | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
 | **Lottery** | Verifiable on-chain lottery with commit-reveal randomness | Raffles, fair draws, decentralised prize distribution | ✅ Complete |

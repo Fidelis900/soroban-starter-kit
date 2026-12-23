@@ -67,6 +67,16 @@ pub fn unbond_requested(env: &Env, staker: &Address, amount: i128, available_at:
     );
 }
 
+/// Emitted when a staker cancels a pending unbonding request.
+///
+/// `amount` is the amount returned to the active stake.
+pub fn unbond_cancelled(env: &Env, staker: &Address, amount: i128) {
+    env.events().publish(
+        (Symbol::new(env, "unbond_cancelled"), staker.clone()),
+        amount,
+    );
+}
+
 /// Emitted when a staker successfully withdraws their unbonded tokens.
 pub fn withdrawn(env: &Env, staker: &Address, amount: i128) {
     env.events()

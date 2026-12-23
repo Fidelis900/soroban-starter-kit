@@ -31,7 +31,9 @@ mod storage;
 mod test;
 
 pub use errors::StakingError;
-pub use storage::{BOOST_DENOMINATOR, DataKey, LOCKUP_TIERS, REWARD_SCALE, UnbondRequest};
+pub use storage::{
+    BOOST_DENOMINATOR, DataKey, LOCKUP_TIERS, REWARD_SCALE, RewardParams, UnbondRequest,
+};
 
 use soroban_common::math::mul_div;
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, extend_ttl_instance};
@@ -781,6 +783,7 @@ mod contract {
                 .ok_or(StakingError::Overflow)?;
             set_stake(&env, &staker, new_stake)?;
             env.storage().persistent().remove(&key);
+            events::unbond_cancelled(&env, &staker, req.amount);
             bump(&env);
             Ok(())
         }
@@ -943,6 +946,24 @@ mod contract {
                 .instance()
                 .get(&DataKey::Paused)
                 .unwrap_or(false)
+        }
+
+        /// Return the current reward configuration.
+        ///
+        /// Aggregates the fixed emission settings (`reward_rate`, `period_end`),
+        /// dynamic APY decay parameters (`base_rate`, `saturation_threshold`,
+        /// `decay_factor_bps`), and the emergency unstake penalty. Values reflect
+        /// the latest `set_reward_rate`, `set_reward_params`, and
+        /// `set_emergency_penalty` updates.
+        pub fn get_reward_params(env: Env) -> RewardParams {
+            RewardParams {
+                reward_rate: reward_rate(&env),
+                period_end: period_end(&env),
+                base_rate: base_rate(&env),
+                saturation_threshold: saturation_threshold(&env),
+                decay_factor_bps: decay_factor_bps(&env),
+                emergency_penalty_bps: get_i128(&env, &DataKey::EmergencyPenaltyBps),
+            }
         }
 
         /// Set the emergency unstake penalty in basis points (admin only).
