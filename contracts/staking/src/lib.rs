@@ -505,6 +505,9 @@ mod contract {
         /// Stake `amount` tokens with no lockup.
         pub fn stake(env: Env, staker: Address, amount: i128) -> Result<(), StakingError> {
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             do_stake(&env, &staker, amount, 0)
         }
 
@@ -520,6 +523,9 @@ mod contract {
             lockup_ledgers: u32,
         ) -> Result<(), StakingError> {
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             if lockup_ledgers == 0 {
                 return Err(StakingError::InvalidLockup);
             }
@@ -540,6 +546,9 @@ mod contract {
                 return Err(StakingError::PermitExpired);
             }
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             do_stake(&env, &staker, amount, 0)
         }
 
