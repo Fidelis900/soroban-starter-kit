@@ -1206,10 +1206,13 @@ mod contract {
             info.last_charged_ledger = info.last_charged_ledger.saturating_add(paused_for);
             info.paused = false;
             info.paused_at_ledger = None;
+            let next_charge_ledger = info
+                .last_charged_ledger
+                .saturating_add(info.interval_ledgers);
             save_subscription(&env, &subscriber, &info);
             bump_instance(&env);
 
-            events::resumed(&env, &subscriber, &plan_id, paused_for);
+            events::subscription_resumed(&env, &subscriber, &plan_id, next_charge_ledger);
             Ok(())
         }
 

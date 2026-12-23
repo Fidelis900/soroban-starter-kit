@@ -325,10 +325,16 @@ pub fn paused(env: &Env, subscriber: &Address, plan_id: &Symbol) {
 /// Emitted when a subscriber resumes a paused subscription. The billing
 /// interval is shifted forward by the paused duration so paid days are kept.
 /// Topics: (Symbol, Address) — event name, subscriber
-pub fn resumed(env: &Env, subscriber: &Address, plan_id: &Symbol, frozen_ledgers: u32) {
+/// Data: (plan_id, next_charge_ledger)
+pub fn subscription_resumed(
+    env: &Env,
+    subscriber: &Address,
+    plan_id: &Symbol,
+    next_charge_ledger: u32,
+) {
     env.events().publish(
-        (Symbol::new(env, "resumed"), subscriber.clone()),
-        (plan_id.clone(), frozen_ledgers),
+        (Symbol::new(env, "subscription_resumed"), subscriber.clone()),
+        (plan_id.clone(), next_charge_ledger),
     );
 }
 
