@@ -56,7 +56,7 @@ just --list
 | **NFT** ([docs](docs/nft.md)) | Non-fungible token with admin minting, optional supply cap, soulbound mode, and royalty reporting | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
 | **Crowdfund** ([docs](docs/crowdfund.md)) | Goal-based crowdfunding with refunds and contributor-approved milestone releases | Project funding, grants, community campaigns | ✅ Complete |
 | **DAO** ([docs](docs/dao.md)) | On-chain governance with token-weighted voting | Protocol upgrades, treasury management, community decisions | ✅ Complete |
-| **Swap** | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
+| **Swap** ([docs](docs/swap.md)) | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
 | **Lottery** | Verifiable on-chain lottery with commit-reveal randomness | Raffles, fair draws, decentralised prize distribution | ✅ Complete |
 | **Auction** ([docs](docs/auction.md)) | English and Dutch auctions with NFT escrow, reserve pricing, and instant settlement | NFT sales, token sales, liquidations, price discovery | ✅ Complete |
@@ -146,12 +146,13 @@ just --list
 - **TTL Management**: Persistent proposal and vote records are bumped on every write
 
 ### Swap Contract Features
-- **Atomic Exchange**: Both token transfers occur in a single transaction — no partial fills
+- **Atomic Exchange**: Both token transfers occur in a single transaction; partial fills are opt-in
 - **Deadline-Based Expiry**: Swaps expire after a configurable ledger; anyone may cancel to recover party A's tokens
 - **Party A Control**: Party A can cancel any open swap before it is accepted
 - **Multi-Swap Support**: Multiple concurrent swaps tracked by auto-incrementing IDs
 - **Token Agnostic**: Works with any pair of Soroban-compatible tokens
-- **Event Emission**: `swap_proposed`, `swap_accepted`, and `swap_cancelled` events
+- **Event Emission**: `swap_proposed`, `swap_accepted`, `swap_cancelled`, and `swap_expired` events
+- **Detailed Documentation**: Swap types, expiry, refunds, and fees in [docs/swap.md](docs/swap.md)
 
 ### Oracle Contract Features
 - **Price Feed Consumer**: Admin pushes price updates; consumers read via `get_price`
