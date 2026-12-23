@@ -49,7 +49,7 @@ just --list
 | **Token** | Custom fungible token with mint/burn/admin controls | DeFi tokens, governance tokens, utility tokens | ✅ Complete |
 | **Escrow** | Two-party escrow with timeout and refund mechanism | P2P trading, service payments, milestone payments | ✅ Complete |
 | **Vesting** | Token vesting with cliff + linear release schedule | Team allocations, investor lockups, employee grants | ✅ Complete |
-| **Staking** | Token staking with proportional reward distribution | DeFi yield, protocol incentives, liquidity mining | ✅ Complete |
+| **Staking** ([docs](docs/staking.md)) | Token staking with proportional reward distribution | DeFi yield, protocol incentives, liquidity mining | ✅ Complete |
 | **Multisig** ([docs](docs/multisig.md)) | N-of-M wallet for threshold-approved contract calls | DAO treasuries, team wallets, shared administration | ✅ Complete |
 | **Subscription** ([docs](docs/subscription.md)) | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
 | **Timelock** | Time-locked token release to a beneficiary | Team token locks, delayed payments, governance timelocks | ✅ Complete |
@@ -92,6 +92,7 @@ just --list
 - **TTL Management**: Instance storage TTL is extended on every interaction
 
 ### Staking Contract Features
+- **Detailed Documentation**: Full staking, reward accrual, unbonding, slashing, and emergency exit rules in [docs/staking.md](docs/staking.md)
 - **Proportional Rewards**: Rewards distributed pro-rata to each staker's share of the pool
 - **Reward-Per-Token Accumulator**: Gas-efficient global accumulator pattern; no per-staker loops
 - **Separate Stake / Reward Tokens**: Stake token and reward token can be the same or different
