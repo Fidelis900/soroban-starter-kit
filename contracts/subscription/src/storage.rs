@@ -58,6 +58,8 @@ pub enum DataKey {
     /// Scheduled plan price increase awaiting its notice window to elapse
     /// (persistent): `(new_amount, effective_ledger)`.
     PendingIncrease(Symbol),
+    /// Index of registered plan IDs for paginated listing.
+    PlanIndex,
 }
 
 /// Plan configuration that can be registered by the admin.

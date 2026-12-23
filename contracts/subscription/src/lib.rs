@@ -550,6 +550,14 @@ mod contract {
             };
 
             env.storage().persistent().set(&key, &plan);
+            let index_key = DataKey::PlanIndex;
+            let mut index: Vec<Symbol> = env
+                .storage()
+                .persistent()
+                .get(&index_key)
+                .unwrap_or(Vec::new(&env));
+            index.push_back(plan_id.clone());
+            env.storage().persistent().set(&index_key, &index);
             bump_instance(&env);
 
             events::plan_registered(&env, &plan_id, amount, interval_ledgers);
@@ -1254,6 +1262,31 @@ mod contract {
         /// Return the plan details for the given ID, or `None` if the plan doesn't exist.
         pub fn get_plan(env: Env, plan_id: Symbol) -> Option<Plan> {
             env.storage().persistent().get(&DataKey::Plan(plan_id))
+        }
+
+        /// Return registered plans as `(plan_id, active)` pairs with pagination.
+        pub fn get_plans(env: Env, start: u32, limit: u32) -> Vec<(Symbol, bool)> {
+            let index: Vec<Symbol> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::PlanIndex)
+                .unwrap_or(Vec::new(&env));
+            let mut out: Vec<(Symbol, bool)> = Vec::new(&env);
+            let end = start.saturating_add(limit).min(index.len());
+            let mut i = start;
+            while i < end {
+                if let Some(plan_id) = index.get(i) {
+                    if let Some(plan) = env
+                        .storage()
+                        .persistent()
+                        .get::<_, Plan>(&DataKey::Plan(plan_id.clone()))
+                    {
+                        out.push_back((plan_id, plan.active));
+                    }
+                }
+                i += 1;
+            }
+            out
         }
 
         /// Return the grace period (in ledgers) applied to delinquent subscriptions.
