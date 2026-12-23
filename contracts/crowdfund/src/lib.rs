@@ -33,8 +33,6 @@ fn get_instance<T: soroban_sdk::TryFromVal<soroban_sdk::Env, soroban_sdk::Val>>(
         .ok_or(CrowdfundError::NotInitialized)
 }
 
-/// A campaign is considered failed once the deadline has passed and the
-/// total raised is below the soft cap (which equals the funding goal).
 /// Reject pledges once the ledger has moved past the campaign deadline.
 ///
 /// Reads the *current* deadline, so a successful `extend_deadline` call
@@ -60,6 +58,53 @@ fn increment_pledge_count(env: &Env) {
         .set(&DataKey::PledgeCount, &count.saturating_add(1));
 }
 
+/// Milestone weights must sum to exactly this many basis points (100%).
+const TOTAL_WEIGHT_BPS: u32 = 10_000;
+
+/// Why pledges are currently refundable.
+enum RefundReason {
+    /// The creator cancelled the campaign.
+    Cancelled,
+    /// The deadline passed without the goal being met.
+    GoalNotMet,
+    /// The goal was met but the creator never claimed; holds the last claimable ledger.
+    ClaimWindowExpired(u32),
+}
+
+/// Single source of truth for whether pledges may be refunded.
+///
+/// Every refund path must go through this check.
+fn refund_eligibility(env: &Env) -> Result<RefundReason, CrowdfundError> {
+    if get_instance(env, &DataKey::Cancelled)? {
+        return Ok(RefundReason::Cancelled);
+    }
+
+    let deadline: u32 = get_instance(env, &DataKey::Deadline)?;
+    if env.ledger().sequence() <= deadline {
+        return Err(CrowdfundError::DeadlineNotReached);
+    }
+
+    let goal: i128 = get_instance(env, &DataKey::Goal)?;
+    let total: i128 = get_instance(env, &DataKey::TotalPledged)?;
+    if campaign_failed(env, deadline, goal, total) {
+        return Ok(RefundReason::GoalNotMet);
+    }
+
+    // Goal met: refundable only if the creator let the claim window lapse.
+    let claim_window: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::ClaimWindow)
+        .unwrap_or(90 * 24 * 60 * 60 / 5);
+    let claim_deadline = deadline.saturating_add(claim_window);
+    if get_instance(env, &DataKey::Claimed)? || env.ledger().sequence() <= claim_deadline {
+        return Err(CrowdfundError::GoalAlreadyMet);
+    }
+    Ok(RefundReason::ClaimWindowExpired(claim_deadline))
+}
+
+/// A campaign is considered failed once the deadline has passed and the
+/// total raised is below the soft cap (which equals the funding goal).
 fn campaign_failed(env: &Env, deadline: u32, soft_cap: i128, total_raised: i128) -> bool {
     env.ledger().sequence() >= deadline && total_raised < soft_cap
 }
@@ -176,7 +221,7 @@ mod contract {
             env.storage().instance().set(&DataKey::ClaimWindow, &window);
 
             bump_instance(&env);
-            events::initialized(&env, &creator, goal, deadline);
+            events::initialized(&env, &creator, goal, deadline, &kyc_hash);
             Ok(())
         }
 
@@ -442,7 +487,6 @@ mod contract {
                 .instance()
                 .get(&DataKey::Milestones)
                 .unwrap_or(Vec::new(&env));
-            let mut released_total = 0_i128;
             for milestone in milestones.iter() {
                 let released: bool = env
                     .storage()
@@ -452,8 +496,12 @@ mod contract {
                 if !released {
                     return Err(CrowdfundError::MilestoneNotReady);
                 }
-                released_total += milestone.amount;
             }
+            let released_total: i128 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalReleased)
+                .unwrap_or(0);
             let claimable = total.saturating_sub(released_total);
 
             env.storage().instance().set(&DataKey::Claimed, &true);
@@ -483,43 +531,7 @@ mod contract {
         pub fn refund(env: Env, pledger: Address) -> Result<(), CrowdfundError> {
             get_instance::<Address>(&env, &DataKey::Creator)?; // ensure initialized
 
-            let cancelled: bool = get_instance(&env, &DataKey::Cancelled)?;
-            let deadline: u32 = get_instance(&env, &DataKey::Deadline)?;
-
-            // Allow refund if cancelled OR if deadline passed
-            if !cancelled && env.ledger().sequence() <= deadline {
-                return Err(CrowdfundError::DeadlineNotReached);
-            }
-
-            let goal: i128 = get_instance(&env, &DataKey::Goal)?;
-            let total: i128 = get_instance(&env, &DataKey::TotalPledged)?;
-            let claimed: bool = get_instance(&env, &DataKey::Claimed)?;
-
-            // Permissionless refunds: once the soft-cap deadline has passed and
-            // the soft cap (== goal) was not attained, the campaign is failed and
-            // any contributor may refund without creator intervention.
-            if !cancelled && campaign_failed(&env, deadline, goal, total) {
-                // fall through to refund below
-            } else if !cancelled && total >= goal {
-                if claimed {
-                    // Funds already claimed by creator
-                    return Err(CrowdfundError::GoalAlreadyMet);
-                }
-                
-                // Check if claim window has expired
-                let claim_window: u32 = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::ClaimWindow)
-                    .unwrap_or(90 * 24 * 60 * 60 / 5);
-                let claim_deadline = deadline.saturating_add(claim_window);
-                
-                if env.ledger().sequence() <= claim_deadline {
-                    // Still within claim window, creator can still claim
-                    return Err(CrowdfundError::GoalAlreadyMet);
-                }
-                
-                // Claim window expired - emit event
+            if let RefundReason::ClaimWindowExpired(claim_deadline) = refund_eligibility(&env)? {
                 events::creator_claim_expired(&env, claim_deadline);
             }
 
@@ -572,10 +584,11 @@ mod contract {
                 return Err(CrowdfundError::CampaignCancelled);
             }
 
+            let total: i128 = get_instance(&env, &DataKey::TotalPledged)?;
             env.storage().instance().set(&DataKey::Cancelled, &true);
 
             bump_instance(&env);
-            events::campaign_cancelled(&env, &creator);
+            events::campaign_cancelled(&env, &creator, total);
             Ok(())
         }
 
@@ -608,6 +621,7 @@ mod contract {
         ///
         /// - [`CrowdfundError::NotAuthorized`] if caller is not the creator.
         /// - [`CrowdfundError::CampaignCancelled`] if campaign is cancelled.
+        /// - [`CrowdfundError::InvalidMilestoneWeights`] if the weights do not sum to 10_000.
         pub fn set_milestones(
             env: Env,
             milestones: Vec<storage::Milestone>,
@@ -618,6 +632,16 @@ mod contract {
             let cancelled: bool = get_instance(&env, &DataKey::Cancelled)?;
             if cancelled {
                 return Err(CrowdfundError::CampaignCancelled);
+            }
+
+            let mut total_weight = 0_u32;
+            for milestone in milestones.iter() {
+                total_weight = total_weight
+                    .checked_add(milestone.weight_bps)
+                    .ok_or(CrowdfundError::InvalidMilestoneWeights)?;
+            }
+            if total_weight != TOTAL_WEIGHT_BPS {
+                return Err(CrowdfundError::InvalidMilestoneWeights);
             }
 
             env.storage().instance().set(&DataKey::Milestones, &milestones);
@@ -636,16 +660,8 @@ mod contract {
         pub fn refund_batch(env: Env, pledgers: Vec<Address>) -> Result<(), CrowdfundError> {
             get_instance::<Address>(&env, &DataKey::Creator)?; // ensure initialized
 
-            let cancelled: bool = get_instance(&env, &DataKey::Cancelled)?;
-            let deadline: u32 = get_instance(&env, &DataKey::Deadline)?;
-
-            if !cancelled && env.ledger().sequence() <= deadline {
-                return Err(CrowdfundError::DeadlineNotReached);
-            }
-
-            let goal: i128 = get_instance(&env, &DataKey::Goal)?;
-            let total: i128 = get_instance(&env, &DataKey::TotalPledged)?;
-            if !cancelled && total >= goal {
+            // An expired claim window only unlocks individual `refund` calls.
+            if let RefundReason::ClaimWindowExpired(_) = refund_eligibility(&env)? {
                 return Err(CrowdfundError::GoalAlreadyMet);
             }
 
@@ -844,19 +860,35 @@ mod contract {
                 return Err(CrowdfundError::MilestoneApprovalThresholdNotMet);
             }
 
+            let amount = total_pledged
+                .checked_mul(i128::from(milestone.weight_bps))
+                .ok_or(CrowdfundError::Overflow)?
+                / i128::from(TOTAL_WEIGHT_BPS);
+            let released_total: i128 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalReleased)
+                .unwrap_or(0);
+            let new_released_total = released_total
+                .checked_add(amount)
+                .ok_or(CrowdfundError::Overflow)?;
+
             env.storage()
                 .persistent()
                 .set(&DataKey::MilestoneReleased(milestone_id), &true);
+            env.storage()
+                .instance()
+                .set(&DataKey::TotalReleased, &new_released_total);
 
             let token: Address = get_instance(&env, &DataKey::Token)?;
             token::Client::new(&env, &token).transfer(
                 &env.current_contract_address(),
                 &creator,
-                &milestone.amount,
+                &amount,
             );
 
             bump_instance(&env);
-            events::milestone_released(&env, milestone_id, milestone.amount);
+            events::milestone_released(&env, milestone_id, amount);
             Ok(())
         }
 
@@ -1041,6 +1073,7 @@ mod contract {
                 tiers: tier_status,
                 stretch_goals: stretch_goal_status,
                 max_pledge_per_address: env.storage().instance().get(&DataKey::MaxPledgePerAddress),
+                kyc_hash: get_instance(&env, &DataKey::KycHash)?,
             })
         }
 

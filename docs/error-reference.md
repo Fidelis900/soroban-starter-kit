@@ -976,6 +976,16 @@ Comprehensive reference for all error codes returned by the contracts in this re
 
 ---
 
+### `InvalidMilestoneWeights` (code 31)
+
+**Description:** The milestone weights passed to `set_milestones` do not sum to exactly 10 000 basis points.
+
+**Common cause:** Passing an empty list, or weights that total more or less than 100%.
+
+**Resolution:** Adjust each `weight_bps` so the total is exactly 10 000.
+
+---
+
 ## DAO Contract — `DaoError`
 
 ### `NotAuthorized` (code 1)

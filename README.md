@@ -54,6 +54,7 @@ just --list
 | **Subscription** | Recurring token-pull payment contract | SaaS billing, streaming payments, membership fees | ✅ Complete |
 | **Timelock** | Time-locked token release to a beneficiary | Team token locks, delayed payments, governance timelocks | ✅ Complete |
 | **NFT** ([docs](docs/nft.md)) | Non-fungible token with admin minting, optional supply cap, soulbound mode, and royalty reporting | Digital collectibles, on-chain ownership, access tokens | ✅ Complete |
+| **Crowdfund** ([docs](docs/crowdfund.md)) | Goal-based crowdfunding with refunds and contributor-approved milestone releases | Project funding, grants, community campaigns | ✅ Complete |
 | **DAO** ([docs](docs/dao.md)) | On-chain governance with token-weighted voting | Protocol upgrades, treasury management, community decisions | ✅ Complete |
 | **Swap** | Atomic two-party token swap with deadline | P2P token exchange, OTC trades, trustless DeFi swaps | ✅ Complete |
 | **Oracle** | Price oracle consumer with staleness validation | DeFi price feeds, on-chain data consumption, freshness checks | ✅ Complete |
@@ -395,6 +396,7 @@ A special thanks to all our [contributors](CONTRIBUTORS.md) who have helped make
 - [FAQ](docs/faq.md) — Common developer questions: setup, testing, deployment, feature flags, token customization
 - [System Architecture](docs/architecture.md) — High-level design, contract relationships, storage tiers, event model, and admin framework
 - [Contract API Reference](docs/contract-api.md) — Full public API for all contracts (parameters, return types, errors)
+- [Crowdfund Guide](docs/crowdfund.md) — Pledges, refund rules, milestone lifecycle, and release quorum
 - [DAO Guide](docs/dao.md) — Proposal lifecycle, voting power and delegation, guardian veto, and timelock execution delay
 - [Multisig Guide](docs/multisig.md) — Signer management, thresholds, per-token spending limits, proposal validity windows, and bulk execution rules
 - [NFT Guide](docs/nft.md) — Minting modes, soulbound rules, transfers, approvals, burning, and royalty calculation

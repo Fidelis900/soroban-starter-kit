@@ -508,8 +508,14 @@ fn milestone_release_requires_majority_of_pledged_voting_power() {
         &env,
         super::storage::Milestone {
             milestone_id: 1,
-            amount: 3_000,
+            weight_bps: 3_000,
             description: soroban_sdk::String::from_str(&env, "deliverable"),
+            votes_required: 1,
+        },
+        super::storage::Milestone {
+            milestone_id: 2,
+            weight_bps: 7_000,
+            description: soroban_sdk::String::from_str(&env, "final delivery"),
             votes_required: 1,
         }
     ];
