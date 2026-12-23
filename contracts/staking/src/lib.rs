@@ -295,6 +295,14 @@ fn update_reward(env: &Env, staker: &Address) {
         .set(&DataKey::RewardPerTokenPaid(staker.clone()), &rpt);
 }
 
+/// Accrues global rewards, snapshots the staker checkpoint, and returns the
+/// staker's currently accrued (unclaimed) reward balance.
+fn settle_accrued_rewards(env: &Env, staker: &Address) -> Result<i128, StakingError> {
+    accrue(env, total_weight(env))?;
+    update_reward(env, staker);
+    Ok(get_p_i128(env, &DataKey::Rewards(staker.clone())))
+}
+
 fn stake_of(env: &Env, staker: &Address) -> i128 {
     get_p_i128(env, &DataKey::Stake(staker.clone()))
 }
@@ -558,9 +566,7 @@ mod contract {
         pub fn claim_rewards(env: Env, staker: Address) -> Result<i128, StakingError> {
             staker.require_auth();
             get_total_staked_internal(&env)?;
-            accrue(&env, total_weight(&env))?;
-            update_reward(&env, &staker);
-            let reward = get_p_i128(&env, &DataKey::Rewards(staker.clone()));
+            let reward = settle_accrued_rewards(&env, &staker)?;
             if reward > 0 {
                 env.storage()
                     .persistent()
@@ -753,9 +759,7 @@ mod contract {
         pub fn compound(env: Env, staker: Address) -> Result<i128, StakingError> {
             staker.require_auth();
             get_total_staked_internal(&env)?;
-            accrue(&env, total_weight(&env))?;
-            update_reward(&env, &staker);
-            let reward = get_p_i128(&env, &DataKey::Rewards(staker.clone()));
+            let reward = settle_accrued_rewards(&env, &staker)?;
             if reward <= 0 {
                 bump(&env);
                 return Ok(0);
