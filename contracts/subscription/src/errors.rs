@@ -48,6 +48,8 @@ pub enum SubscriptionError {
     AlreadyPaused = 27,
     /// `resume_subscription` was called on a subscription that is not paused.
     NotPaused = 28,
+    /// Grace period is outside the allowed range.
+    InvalidGracePeriod = 29,
 }
 
 impl_display_error!(
@@ -79,6 +81,7 @@ impl_display_error!(
     SubscriptionPaused    => "subscription is paused",
     AlreadyPaused         => "subscription is already paused",
     NotPaused             => "subscription is not paused",
+    InvalidGracePeriod    => "invalid grace period",
 );
 
 #[cfg(test)]

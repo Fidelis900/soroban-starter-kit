@@ -15,8 +15,8 @@ mod storage;
 
 pub use errors::SubscriptionError;
 pub use storage::{
-    BatchChargeResult, ChargeOutcome, DEFAULT_GRACE_PERIOD_LEDGERS, DataKey, Plan,
-    PRICE_NOTICE_LEDGERS, SubscriptionInfo, SubscriptionStatus,
+    BatchChargeResult, ChargeOutcome, DEFAULT_GRACE_PERIOD_LEDGERS, DataKey,
+    MAX_GRACE_PERIOD_LEDGERS, Plan, PRICE_NOTICE_LEDGERS, SubscriptionInfo, SubscriptionStatus,
 };
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
@@ -480,6 +480,10 @@ mod contract {
                 .ok_or(SubscriptionError::NotInitialized)?;
 
             provider.require_auth();
+
+            if grace_period_ledgers > MAX_GRACE_PERIOD_LEDGERS {
+                return Err(SubscriptionError::InvalidGracePeriod);
+            }
 
             env.storage()
                 .instance()
