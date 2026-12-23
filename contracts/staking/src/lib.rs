@@ -40,6 +40,8 @@ use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, extend_ttl_i
 
 /// Basis-point denominator used for slash percentages and APY decay factors.
 const BPS_DENOMINATOR: i128 = 10_000;
+/// Maximum allowed emission/reward rate (tokens per ledger).
+const MAX_REWARD_RATE: i128 = 1_000_000_000_000;
 
 fn bump(env: &Env) {
     extend_ttl_instance(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
@@ -463,7 +465,7 @@ mod contract {
         ) -> Result<(), StakingError> {
             let admin = get_admin(&env)?;
             admin.require_auth();
-            if reward_rate < 0 {
+            if reward_rate < 0 || reward_rate > MAX_REWARD_RATE {
                 return Err(StakingError::InvalidRewardRate);
             }
             let now = env.ledger().sequence();
@@ -724,7 +726,10 @@ mod contract {
         ) -> Result<(), StakingError> {
             let admin = get_admin(&env)?;
             admin.require_auth();
-            if base_rate < 0 || saturation_threshold < 0 {
+            if base_rate < 0
+                || base_rate > MAX_REWARD_RATE
+                || saturation_threshold < 0
+            {
                 return Err(StakingError::InvalidRewardRate);
             }
             get_total_staked_internal(&env)?;
