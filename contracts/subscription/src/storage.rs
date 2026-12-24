@@ -9,6 +9,11 @@ use soroban_sdk::{Address, Bytes, Symbol, Vec, contracttype};
 /// retried before the subscription is suspended (issue #1485).
 pub const DEFAULT_GRACE_PERIOD_LEDGERS: u32 = 51_840;
 
+/// Maximum allowed grace period: 30 days at ~5 seconds per ledger
+/// (`30 * 24 * 60 * 60 / 5`). Prevents cancelled/delinquent subscriptions from
+/// retaining access indefinitely.
+pub const MAX_GRACE_PERIOD_LEDGERS: u32 = 518_400;
+
 /// Minimum advance-notice window a provider must give before a plan price
 /// increase takes effect: 30 days at ~5 seconds per ledger
 /// (`30 * 24 * 60 * 60 / 5`). Subscribers may cancel without penalty during
@@ -53,6 +58,8 @@ pub enum DataKey {
     /// Scheduled plan price increase awaiting its notice window to elapse
     /// (persistent): `(new_amount, effective_ledger)`.
     PendingIncrease(Symbol),
+    /// Index of registered plan IDs for paginated listing.
+    PlanIndex,
 }
 
 /// Plan configuration that can be registered by the admin.

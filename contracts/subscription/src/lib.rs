@@ -15,8 +15,8 @@ mod storage;
 
 pub use errors::SubscriptionError;
 pub use storage::{
-    BatchChargeResult, ChargeOutcome, DEFAULT_GRACE_PERIOD_LEDGERS, DataKey, Plan,
-    PRICE_NOTICE_LEDGERS, SubscriptionInfo, SubscriptionStatus,
+    BatchChargeResult, ChargeOutcome, DEFAULT_GRACE_PERIOD_LEDGERS, DataKey,
+    MAX_GRACE_PERIOD_LEDGERS, Plan, PRICE_NOTICE_LEDGERS, SubscriptionInfo, SubscriptionStatus,
 };
 
 use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD};
@@ -185,6 +185,10 @@ fn charge_one(
         .persistent()
         .get(&DataKey::Subscription(subscriber.clone(), plan_id.clone()))
         .ok_or(SubscriptionError::NotSubscribed)?;
+
+    if !info.active && !info.suspended {
+        return Err(SubscriptionError::SubscriptionInactive);
+    }
 
     let current_ledger = env.ledger().sequence();
     // Paused, suspended and inactive subscriptions are never billed.
@@ -477,6 +481,10 @@ mod contract {
 
             provider.require_auth();
 
+            if grace_period_ledgers > MAX_GRACE_PERIOD_LEDGERS {
+                return Err(SubscriptionError::InvalidGracePeriod);
+            }
+
             env.storage()
                 .instance()
                 .set(&DataKey::GracePeriod, &grace_period_ledgers);
@@ -542,6 +550,14 @@ mod contract {
             };
 
             env.storage().persistent().set(&key, &plan);
+            let index_key = DataKey::PlanIndex;
+            let mut index: Vec<Symbol> = env
+                .storage()
+                .persistent()
+                .get(&index_key)
+                .unwrap_or(Vec::new(&env));
+            index.push_back(plan_id.clone());
+            env.storage().persistent().set(&index_key, &index);
             bump_instance(&env);
 
             events::plan_registered(&env, &plan_id, amount, interval_ledgers);
@@ -1202,10 +1218,13 @@ mod contract {
             info.last_charged_ledger = info.last_charged_ledger.saturating_add(paused_for);
             info.paused = false;
             info.paused_at_ledger = None;
+            let next_charge_ledger = info
+                .last_charged_ledger
+                .saturating_add(info.interval_ledgers);
             save_subscription(&env, &subscriber, &info);
             bump_instance(&env);
 
-            events::resumed(&env, &subscriber, &plan_id, paused_for);
+            events::subscription_resumed(&env, &subscriber, &plan_id, next_charge_ledger);
             Ok(())
         }
 
@@ -1243,6 +1262,31 @@ mod contract {
         /// Return the plan details for the given ID, or `None` if the plan doesn't exist.
         pub fn get_plan(env: Env, plan_id: Symbol) -> Option<Plan> {
             env.storage().persistent().get(&DataKey::Plan(plan_id))
+        }
+
+        /// Return registered plans as `(plan_id, active)` pairs with pagination.
+        pub fn get_plans(env: Env, start: u32, limit: u32) -> Vec<(Symbol, bool)> {
+            let index: Vec<Symbol> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::PlanIndex)
+                .unwrap_or(Vec::new(&env));
+            let mut out: Vec<(Symbol, bool)> = Vec::new(&env);
+            let end = start.saturating_add(limit).min(index.len());
+            let mut i = start;
+            while i < end {
+                if let Some(plan_id) = index.get(i) {
+                    if let Some(plan) = env
+                        .storage()
+                        .persistent()
+                        .get::<_, Plan>(&DataKey::Plan(plan_id.clone()))
+                    {
+                        out.push_back((plan_id, plan.active));
+                    }
+                }
+                i += 1;
+            }
+            out
         }
 
         /// Return the grace period (in ledgers) applied to delinquent subscriptions.
