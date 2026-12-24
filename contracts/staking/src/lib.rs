@@ -40,6 +40,8 @@ use soroban_common::{LEDGER_BUMP_AMOUNT, LEDGER_LIFETIME_THRESHOLD, extend_ttl_i
 
 /// Basis-point denominator used for slash percentages and APY decay factors.
 const BPS_DENOMINATOR: i128 = 10_000;
+/// Maximum allowed emission/reward rate (tokens per ledger).
+const MAX_REWARD_RATE: i128 = 1_000_000_000_000;
 
 fn bump(env: &Env) {
     extend_ttl_instance(env, LEDGER_LIFETIME_THRESHOLD, LEDGER_BUMP_AMOUNT);
@@ -293,6 +295,14 @@ fn update_reward(env: &Env, staker: &Address) {
         .set(&DataKey::RewardPerTokenPaid(staker.clone()), &rpt);
 }
 
+/// Accrues global rewards, snapshots the staker checkpoint, and returns the
+/// staker's currently accrued (unclaimed) reward balance.
+fn settle_accrued_rewards(env: &Env, staker: &Address) -> Result<i128, StakingError> {
+    accrue(env, total_weight(env))?;
+    update_reward(env, staker);
+    Ok(get_p_i128(env, &DataKey::Rewards(staker.clone())))
+}
+
 fn stake_of(env: &Env, staker: &Address) -> i128 {
     get_p_i128(env, &DataKey::Stake(staker.clone()))
 }
@@ -463,7 +473,7 @@ mod contract {
         ) -> Result<(), StakingError> {
             let admin = get_admin(&env)?;
             admin.require_auth();
-            if reward_rate < 0 {
+            if reward_rate < 0 || reward_rate > MAX_REWARD_RATE {
                 return Err(StakingError::InvalidRewardRate);
             }
             let now = env.ledger().sequence();
@@ -505,6 +515,9 @@ mod contract {
         /// Stake `amount` tokens with no lockup.
         pub fn stake(env: Env, staker: Address, amount: i128) -> Result<(), StakingError> {
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             do_stake(&env, &staker, amount, 0)
         }
 
@@ -520,6 +533,9 @@ mod contract {
             lockup_ledgers: u32,
         ) -> Result<(), StakingError> {
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             if lockup_ledgers == 0 {
                 return Err(StakingError::InvalidLockup);
             }
@@ -540,6 +556,9 @@ mod contract {
                 return Err(StakingError::PermitExpired);
             }
             staker.require_auth();
+            if amount <= 0 {
+                return Err(StakingError::InvalidAmount);
+            }
             do_stake(&env, &staker, amount, 0)
         }
 
@@ -547,9 +566,7 @@ mod contract {
         pub fn claim_rewards(env: Env, staker: Address) -> Result<i128, StakingError> {
             staker.require_auth();
             get_total_staked_internal(&env)?;
-            accrue(&env, total_weight(&env))?;
-            update_reward(&env, &staker);
-            let reward = get_p_i128(&env, &DataKey::Rewards(staker.clone()));
+            let reward = settle_accrued_rewards(&env, &staker)?;
             if reward > 0 {
                 env.storage()
                     .persistent()
@@ -715,7 +732,10 @@ mod contract {
         ) -> Result<(), StakingError> {
             let admin = get_admin(&env)?;
             admin.require_auth();
-            if base_rate < 0 || saturation_threshold < 0 {
+            if base_rate < 0
+                || base_rate > MAX_REWARD_RATE
+                || saturation_threshold < 0
+            {
                 return Err(StakingError::InvalidRewardRate);
             }
             get_total_staked_internal(&env)?;
@@ -739,9 +759,7 @@ mod contract {
         pub fn compound(env: Env, staker: Address) -> Result<i128, StakingError> {
             staker.require_auth();
             get_total_staked_internal(&env)?;
-            accrue(&env, total_weight(&env))?;
-            update_reward(&env, &staker);
-            let reward = get_p_i128(&env, &DataKey::Rewards(staker.clone()));
+            let reward = settle_accrued_rewards(&env, &staker)?;
             if reward <= 0 {
                 bump(&env);
                 return Ok(0);
